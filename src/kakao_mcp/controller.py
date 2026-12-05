@@ -398,9 +398,12 @@ def bring_window_to_front(hwnd: int):
 
     _user32.ShowWindow(hwnd, SW_RESTORE)
 
-    # Simulate Alt keypress to unlock SetForegroundWindow
-    _user32.keybd_event(VK_MENU, 0, 0, 0)
-    _user32.keybd_event(VK_MENU, 0, config.KEYEVENTF_KEYUP, 0)
+    # Simulate Alt keypress to unlock SetForegroundWindow. Not when the window is
+    # already in front: an Alt tap there puts it in menu mode, and the next Enter
+    # opens its system menu (이동 / 크기 조정 / 닫기) instead of reaching it.
+    if _user32.GetForegroundWindow() != hwnd:
+        _user32.keybd_event(VK_MENU, 0, 0, 0)
+        _user32.keybd_event(VK_MENU, 0, config.KEYEVENTF_KEYUP, 0)
 
     # Use ctypes SetForegroundWindow (returns 0 on fail, no exception)
     _user32.SetForegroundWindow(hwnd)
@@ -539,6 +542,12 @@ def send_message_to_room(room_name: str, text: str) -> Dict:
     if edit_hwnd is None:
         return {"success": False, "error": f"Edit control not found in '{room_name}'"}
 
+    # What the room shows before sending, to confirm afterwards that the message was posted
+    list_hwnd = find_child_window_recursive(hwnd, config.KAKAO_LIST_CONTROL_CLASS)
+    needle = _send_needle(text)
+    shown = _read_background(list_hwnd) if list_hwnd else ""
+    shown_before = shown.count(needle) if shown else None
+
     # Bring window to foreground and focus the edit control
     err = activate_window(hwnd, room_name)
     if err:
@@ -578,13 +587,61 @@ def send_message_to_room(room_name: str, text: str) -> Dict:
     _user32.keybd_event(config.VK_RETURN, 0, 0, 0)
     _user32.keybd_event(config.VK_RETURN, 0, config.KEYEVENTF_KEYUP, 0)
 
-    # Sending clears the box back to its placeholder; if the pasted text is still
-    # there, Enter didn't go through (e.g. a modal dialog was in the way)
+    # Sending empties the box back to its placeholder. Any other text (the pasted
+    # text, or it plus a newline) means Enter didn't send; don't leave it there for
+    # a later Enter to post.
     for _ in range(10):
         time.sleep(0.1)
-        if _edit_text(edit_hwnd) != pasted:
-            return {"success": True, "message": f"Message sent to '{room_name}'"}
-    return {"success": False, "error": f"Message is still in the input box of '{room_name}' (not sent)"}
+        if _edit_text(edit_hwnd) in ("", config.EDIT_PLACEHOLDER):
+            break
+    else:
+        cleared = _clear_input(hwnd, edit_hwnd)
+        return {"success": False, "error_code": "send_failed",
+                "error": f"The message was not sent: it stayed in the input box of '{room_name}' "
+                         + ("and was removed from it" if cleared else "and could NOT be removed from it")}
+
+    # The box emptied; the message must also show up in the room
+    if shown_before is None or not _wait_shown(list_hwnd, needle, shown_before):
+        unverified = shown_before is None or _read_background(list_hwnd) == ""
+        if unverified:
+            return {"success": True, "verified": False,
+                    "message": f"Message sent to '{room_name}'",
+                    "warning": "The input box emptied, but the room could not be read to confirm the message was posted"}
+        _log(f"send: input box of {room_name!r} emptied but the message is not in the room")
+        return {"success": False, "error_code": "not_posted",
+                "error": f"The input box of '{room_name}' emptied, but the message did not appear in the room"}
+    return {"success": True, "verified": True, "message": f"Message sent to '{room_name}'"}
+
+
+def _send_needle(text: str) -> str:
+    """The part of a message to look for in a copy of the room: its first non-empty
+    line (a long message is shown, and copied, shortened)."""
+    line = next((s.strip() for s in text.splitlines() if s.strip()), text.strip())
+    return line[:100]
+
+
+def _wait_shown(list_hwnd: int, needle: str, before: int) -> bool:
+    """Whether ``needle`` shows up in the room more often than ``before`` times."""
+    deadline = time.monotonic() + config.SEND_VERIFY_TIMEOUT_SEC
+    while True:
+        if _read_background(list_hwnd).count(needle) > before:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
+def _clear_input(hwnd: int, edit_hwnd: int) -> bool:
+    """Empty a room's input box; True when it is empty afterwards."""
+    if _user32.GetForegroundWindow() == hwnd:
+        _send_ctrl_key_combo(config.VK_A)
+        time.sleep(0.05)
+        _press_key(0x2E)  # VK_DELETE
+        time.sleep(0.3)
+    if _edit_text(edit_hwnd) not in ("", config.EDIT_PLACEHOLDER):
+        _user32.SendMessageW(edit_hwnd, 0x000C, 0, "")  # WM_SETTEXT
+        time.sleep(0.2)
+    return _edit_text(edit_hwnd) in ("", config.EDIT_PLACEHOLDER)
 
 
 # ---------------------------------------------------------------------------
@@ -628,9 +685,7 @@ def send_bulk_messages(room_names: List[str], message: str, interval_sec: float 
                     "detail": open_result["error"],
                 })
                 continue
-            # Extract actual room name from open result message
-            actual_room_name = open_result.get("message", "").split("'")[1] if "'" in open_result.get("message", "") else room_name
-            hwnd = open_result.get("hwnd")
+            hwnd = open_result.get("hwnd")  # opened under exactly room_name
 
         # Send message
         send_result = send_message_to_room(actual_room_name, message)
@@ -898,6 +953,7 @@ def _background_copy(list_hwnd: int, timeout_sec: float) -> str:
     tid = win32process.GetWindowThreadProcessId(list_hwnd)[0]
     me = win32api.GetCurrentThreadId()
     if not _user32.AttachThreadInput(me, tid, True):
+        _log(f"Background copy: AttachThreadInput failed (error {ctypes.GetLastError()})")
         return ""
     try:
         original = (ctypes.c_ubyte * 256)()
@@ -915,6 +971,8 @@ def _background_copy(list_hwnd: int, timeout_sec: float) -> str:
                     if text:
                         return text
                 time.sleep(0.02)
+            _log(f"Background copy: clipboard {'changed but empty' if _user32.GetClipboardSequenceNumber() != seq else 'unchanged'} "
+                 f"after {timeout_sec}s (owner {_user32.GetClipboardOwner():#x}, open by {_user32.GetOpenClipboardWindow():#x})")
         finally:
             _user32.SetKeyboardState(original)
     finally:
@@ -1146,38 +1204,32 @@ def search_and_open_room(room_name: str) -> Dict:
     _log(f"Typed '{room_name}' into Edit via WM_CHAR")
     time.sleep(config.SEARCH_RESULTS_WAIT_SEC)  # Wait for search results to populate
 
-    # Press Enter to open the first search result (already selected by default)
+    # Press Enter to open the first search result (already selected by default).
+    # Posted to the search box itself: keyboard focus isn't always in it after Ctrl+F
+    # (since the 2026-12-05 restart it stayed on an EVA_ChildWindow, where Enter does nothing).
     _log("Pressing Enter to open first search result")
-    _user32.keybd_event(config.VK_RETURN, 0, 0, 0)
-    _user32.keybd_event(config.VK_RETURN, 0, config.KEYEVENTF_KEYUP, 0)
-    time.sleep(config.SEARCH_OPEN_WAIT_SEC)
+    before = {w["hwnd"] for w in list_chat_windows()}
+    _post_key(edit_hwnd, config.VK_RETURN)
 
     # Do NOT press Escape here — it would close the newly opened chat window
 
-    # Look for opened chat windows
-    all_windows = list_chat_windows()
+    # Only the requested room counts: another window (already open, or a different
+    # search result) must never be taken for it
+    deadline = time.monotonic() + config.SEARCH_OPEN_TIMEOUT_SEC
+    while True:
+        time.sleep(config.SEARCH_OPEN_WAIT_SEC)
+        all_windows = list_chat_windows()
+        for w in all_windows:
+            if w["title"] == room_name:
+                return {"success": True, "message": f"Opened chat room '{room_name}'", "hwnd": w["hwnd"]}
+        if time.monotonic() >= deadline:
+            break
     _log(f"Open windows after search: {[w['title'] for w in all_windows]}")
-    for w in all_windows:
-        if w["title"] == room_name:
-            return {"success": True, "message": f"Opened chat room '{room_name}'", "hwnd": w["hwnd"]}
-    for w in all_windows:
-        if room_name in w["title"]:
-            return {
-                "success": True,
-                "message": f"Opened chat room '{w['title']}' (searched: '{room_name}')",
-                "hwnd": w["hwnd"],
-            }
-    if all_windows:
-        return {
-            "success": True,
-            "message": f"Opened a chat window (title: '{all_windows[0]['title']}')",
-            "hwnd": all_windows[0]["hwnd"],
-        }
-
+    new = [w["title"] for w in all_windows if w["hwnd"] not in before]
     return {
         "success": False,
-        "error": f"Chat room '{room_name}' not found after search. "
-                 "The exact room name may differ from search results.",
+        "error": f"Chat room '{room_name}' did not open after search"
+                 + (f" (opened instead: {new}; the exact room title may differ)" if new else ""),
     }
 
 

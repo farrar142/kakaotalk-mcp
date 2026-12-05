@@ -69,12 +69,15 @@ WINDOW_ACTIVATE_WAIT_SEC = 0.15  # Was 0.2 — after bring_window_to_front
 EDIT_CLICK_WAIT_SEC = 0.08  # Was 0.1 — after clicking edit control
 CLIPBOARD_PASTE_WAIT_SEC = 0.03  # Was 0.05 — after clipboard set, before Ctrl+V
 AFTER_PASTE_WAIT_SEC = 0.05  # Was 0.1 — after Ctrl+V, before Enter
+EDIT_PLACEHOLDER = "메시지 입력"  # text of an empty input box (WM_GETTEXT)
+SEND_VERIFY_TIMEOUT_SEC = 5.0  # for a sent message to show up in the room's message list
 
 # Search and open room timing
 SEARCH_ACTIVATE_WAIT_SEC = 0.3  # Was 0.5 — after Ctrl+F
 SEARCH_CHAR_INTERVAL_SEC = 0.02  # Per-character typing delay
 SEARCH_RESULTS_WAIT_SEC = 0.8  # Was 1.5 — wait for search results
 SEARCH_OPEN_WAIT_SEC = 0.5  # Was 1.0 — after Enter to open room
+SEARCH_OPEN_TIMEOUT_SEC = 3.0  # for the room window to appear after Enter
 
 # Image sending
 SUPPORTED_IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp'}

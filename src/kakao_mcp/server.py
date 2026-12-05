@@ -98,9 +98,8 @@ def kakao_send_message(room_name: str, message: str) -> Dict:
         if not message.strip():
             return {"error": "Message cannot be empty"}
         result = controller.send_message_to_room(room_name, message)
-        if result["success"]:
-            return {"message": result["message"]}
-        return {"error": result["error"]}
+        # message (+ verified, warning) on success; error (+ error_code) on failure
+        return {k: v for k, v in result.items() if k != "success"}
     except Exception as e:
         return {"error": f"Failed to send message: {e}"}
 
