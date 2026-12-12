@@ -10,6 +10,7 @@ from kakao_mcp import controller
 from kakao_mcp import parser
 from kakao_mcp import config
 from kakao_mcp import openchat
+from kakao_mcp import direct
 from kakao_mcp import board
 from kakao_mcp import history
 from kakao_mcp.auth.scopes import MANAGE, READ, SEND, guard
@@ -505,7 +506,8 @@ def _openchat_call(fn, *args, **kwargs) -> Dict:
                 "dialog_text": e.dialog_text, "dialog_closed": e.dialog_closed}
     except openchat.UIError as e:
         code = getattr(e, "error_code", None)
-        return {"error_code": code, "error": str(e)} if code else {"error": str(e)}
+        extra = getattr(e, "extra", {})
+        return {"error_code": code, "error": str(e), **extra} if code else {"error": str(e)}
     except Exception as e:
         return {"error": f"{fn.__name__} failed: {e}"}
 
@@ -620,6 +622,35 @@ def kakao_leave_room(room_name: str, confirm: bool = False) -> Dict:
     if not confirm:
         return {"error": f"Refusing to leave '{room_name}' without confirm=true"}
     return _openchat_call(openchat.leave_room, room_name)
+
+
+@app.tool()
+@guard(SEND)
+@ui_exclusive
+def kakao_open_openchat_direct(room_name: str, nickname: str) -> Dict:
+    """Open the 1:1 chat with a participant of an open chat room: finds their
+    nickname in the room's messages (scrolling up), opens their profile and
+    presses "1:1 채팅". Returns the 1:1 window title in `room_name`, usable with
+    kakao_send_message. The room window must be open.
+
+    Errors (error_code): direct_not_allowed ("1:1 not allowed in this room":
+    the host turned 1:1 off), ambiguous_nickname (several different people
+    with that nickname; `candidates` = how many), nickname_not_found (no
+    message from them in the loaded history), profile_mismatch.
+
+    Args:
+        room_name: Exact title of the open chat room window.
+        nickname: The participant's nickname as shown in the room.
+    """
+    return _openchat_call(direct.open_direct, room_name, nickname)
+
+
+@app.tool()
+@guard(SEND)
+@ui_exclusive
+def kakao_send_openchat_direct(room_name: str, nickname: str, text: str) -> Dict:
+    """kakao_open_openchat_direct, then send `text` in that 1:1 chat. Same errors."""
+    return _openchat_call(direct.send_direct, room_name, nickname, text)
 
 
 @app.tool()
