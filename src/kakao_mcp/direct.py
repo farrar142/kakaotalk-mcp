@@ -29,11 +29,12 @@ import win32gui
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps, ImageStat
 
 from . import config, controller, ocr
-from .openchat import (UIError, _kakao_windows, _post_click, _post_wheel, _size,
-                       _wait_new_window, WM_CLOSE)
+from .openchat import (UIError, _kakao_windows, _owner, _post_click, _post_wheel, _size,
+                       _wait_for, _wait_new_window, WM_CLOSE)
 from .screen import dpi_scale, px
 
 DIRECT_BUTTON_LABEL = "1:1오픈채팅"
+OWN_PROFILE_DIALOG_TITLE = "프로필 설정"
 
 
 class DirectChatError(UIError):
@@ -348,8 +349,10 @@ def open_direct(room_name: str, nickname: str) -> Dict:
                                   "direct_not_allowed")
         button = find_button(lines)
         before = _kakao_windows()
+        # A 1:1 chat already open with them gets no new window: press once, then use it
+        existing = _open_direct_window(nickname)
         chat = None
-        for attempt in range(config.BACKGROUND_CLICK_ATTEMPTS):
+        for attempt in range(1 if existing else config.BACKGROUND_CLICK_ATTEMPTS):
             if attempt:
                 time.sleep(config.BACKGROUND_CLICK_RETRY_SEC)
             if not win32gui.IsWindow(popup):
@@ -358,18 +361,55 @@ def open_direct(room_name: str, nickname: str) -> Dict:
             chat = _wait_new_window(before, _is_chat_window, timeout=2.0)
             if chat:
                 break
-        if chat is None:
+        if chat is None and not existing:
             chat = _wait_new_window(before, _is_chat_window, timeout=2.0)
+        if chat is None and existing:
+            return {"success": True, "room_name": win32gui.GetWindowText(existing), "from_room": room_name,
+                    "already_open": True}
         if chat is None:
             raise DirectChatError("The 1:1 chat window did not open", "direct_not_opened")
-        return {"success": True, "room_name": win32gui.GetWindowText(chat), "from_room": room_name}
+        confirmed = _confirm_own_profile(chat)
+        return {"success": True, "room_name": win32gui.GetWindowText(chat), "from_room": room_name,
+                "own_profile_confirmed": confirmed}
     finally:
         if win32gui.IsWindow(popup):
             _close(popup)
 
 
 def _is_chat_window(hwnd: int) -> bool:
-    return win32gui.GetClassName(hwnd) == config.KAKAO_CHAT_WINDOW_CLASS and bool(win32gui.GetWindowText(hwnd))
+    """A titled chat window; owned windows of the same class ("프로필 설정") are dialogs."""
+    return (win32gui.GetClassName(hwnd) == config.KAKAO_CHAT_WINDOW_CLASS and bool(win32gui.GetWindowText(hwnd))
+            and not _owner(hwnd))
+
+
+def _open_direct_window(nickname: str) -> Optional[int]:
+    """An open chat window titled exactly ``nickname`` (a 1:1 chat is titled with their nickname)."""
+    want = ocr.normalize(nickname)
+    return next((w["hwnd"] for w in controller.list_chat_windows()
+                 if ocr.normalize(w["title"]) == want and _is_chat_window(w["hwnd"])), None)
+
+
+def _confirm_own_profile(chat: int) -> bool:
+    """A new 1:1 open chat first asks, in a "프로필 설정" dialog over it, which of our
+    profiles to show; the one we use in the room is preselected. Confirm that choice
+    (nothing new is shown to them). False when no such dialog came up."""
+    find = lambda: next((h for h in _kakao_windows()  # noqa: E731
+                         if _owner(h) == chat and win32gui.GetWindowText(h) == OWN_PROFILE_DIALOG_TITLE), None)
+    dialog = _wait_for(find, timeout=config.DIRECT_PROFILE_DIALOG_WAIT_SEC)
+    if not dialog:
+        return False
+    time.sleep(0.3)
+    w, h = _size(dialog)
+    x = w / 2 - px(dialog, config.PROFILE_CONFIRM_FROM_CENTER)
+    y = h - px(dialog, config.DIALOG_BUTTON_FROM_BOTTOM)
+    for attempt in range(config.BACKGROUND_CLICK_ATTEMPTS):
+        if attempt:
+            time.sleep(config.BACKGROUND_CLICK_RETRY_SEC)
+        _post_click(dialog, x, y)
+        if _wait_for(lambda: None if win32gui.IsWindow(dialog) and win32gui.IsWindowVisible(dialog) else True, 2):
+            return True
+    raise DirectChatError(f"The 1:1 chat opened but its '{OWN_PROFILE_DIALOG_TITLE}' dialog did not close "
+                          "on '확인'", "profile_dialog_open")
 
 
 def send_direct(room_name: str, nickname: str, text: str) -> Dict:
@@ -378,6 +418,8 @@ def send_direct(room_name: str, nickname: str, text: str) -> Dict:
     if not opened.get("success"):
         return opened
     sent = controller.send_message_to_room(opened["room_name"], text)
+    # verified / warning (sent) and error_code (not sent) come from the send's own check
+    extra = {k: sent[k] for k in ("verified", "warning", "error_code") if sent.get(k) is not None}
     if not sent.get("success"):
-        return {"success": False, "error": sent.get("error", "send failed"), "room_name": opened["room_name"]}
-    return {"success": True, "room_name": opened["room_name"], "sent": True}
+        return {"success": False, "error": sent.get("error", "send failed"), "room_name": opened["room_name"], **extra}
+    return {"success": True, "room_name": opened["room_name"], "sent": True, **extra}

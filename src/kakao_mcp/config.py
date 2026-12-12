@@ -131,6 +131,7 @@ DIRECT_BUTTON_ENABLED_MIN_LUMA = 200  # brightest pixel of the 1:1 label: 255 (w
 DIRECT_MAX_SCROLLS = 8
 DIRECT_SCROLL_NOTCHES = 5
 DIRECT_SCROLL_WAIT_SEC = 0.6
+DIRECT_PROFILE_DIALOG_WAIT_SEC = 1.5  # for the 1:1 chat's "프로필 설정" (which of our profiles to show)
 FORM_OPTION_CHECK_X = 32  # radio/checkbox column on the create form
 FORM_CONFIRM_FROM_CENTER = 69  # "확인" sits right of the form center
 FORM_CANCEL_FROM_RIGHT = 62

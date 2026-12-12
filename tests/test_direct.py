@@ -195,9 +195,74 @@ class TestOpenDirect:
         patches.append(patch.object(direct, "_kakao_windows", return_value=set()))
         patches.append(patch.object(direct, "_wait_new_window", return_value=7))
         patches.append(patch.object(direct.win32gui, "GetWindowText", return_value="홍길동"))
+        patches.append(patch.object(direct, "_confirm_own_profile", return_value=True))
+        patches.append(patch.object(direct, "_open_direct_window", return_value=None))
         patches.append(patch.object(direct, "button_state", return_value="enabled"))
         result, _ = _run(lambda: direct.open_direct("방", "홍길동"), patches)
-        assert result == {"success": True, "room_name": "홍길동", "from_room": "방"}
+        assert result == {"success": True, "room_name": "홍길동", "from_room": "방", "own_profile_confirmed": True}
+
+
+class TestAlreadyOpen:
+    def _patches(self, new_window):
+        patches = _room_patches([[line("홍길동")]], [line("홍길동", y=40), line("1:1오픈채팅", x=100, y=150, w=40)])
+        patches += [
+            patch.object(direct, "_post_click"),
+            patch.object(direct, "_kakao_windows", return_value=set()),
+            patch.object(direct, "_wait_new_window", return_value=new_window),
+            patch.object(direct.win32gui, "GetWindowText", return_value="홍길동"),
+            patch.object(direct, "button_state", return_value="enabled"),
+            patch.object(direct, "_confirm_own_profile", return_value=False),
+            patch.object(direct, "_open_direct_window", return_value=9),
+        ]
+        return patches
+
+    def test_existing_window_is_used_after_one_press(self):
+        result, mocks = _run(lambda: direct.open_direct("방", "홍길동"), self._patches(None))
+        assert result == {"success": True, "room_name": "홍길동", "from_room": "방", "already_open": True}
+        assert mocks[-7].call_count == 1  # _post_click: pressed once, not retried
+
+    def test_new_window_wins(self):
+        result, _ = _run(lambda: direct.open_direct("방", "홍길동"), self._patches(7))
+        assert result["own_profile_confirmed"] is False and "already_open" not in result
+
+
+class TestOwnProfileDialog:
+    def _patches(self, dialog_closes=True):
+        alive = {"open": True}
+
+        def click(hwnd, x, y):
+            if dialog_closes:
+                alive["open"] = False
+        return [
+            patch.object(direct, "_kakao_windows", return_value={7, 8}),
+            patch.object(direct, "_owner", side_effect=lambda h: 7 if h == 8 else 0),
+            patch.object(direct.win32gui, "GetWindowText", side_effect=lambda h: "프로필 설정" if h == 8 else "홍길동"),
+            patch.object(direct.win32gui, "IsWindow", side_effect=lambda h: alive["open"]),
+            patch.object(direct.win32gui, "IsWindowVisible", side_effect=lambda h: alive["open"]),
+            patch.object(direct, "_size", return_value=(300, 307)),
+            patch.object(direct, "px", side_effect=lambda h, v: v),
+            patch.object(direct, "_post_click", side_effect=click),
+            patch.object(direct.time, "sleep"),
+        ]
+
+    def test_confirms_preselected_profile(self):
+        result, mocks = _run(lambda: direct._confirm_own_profile(7), self._patches())
+        assert result is True
+        mocks[7].assert_called_once_with(8, 136, 266)  # "확인", left of the center
+
+    def test_dialog_that_stays_is_an_error(self):
+        with patch.object(direct, "_wait_for", side_effect=lambda pred, timeout=5.0: pred()):
+            with pytest.raises(direct.DirectChatError) as e:
+                _run(lambda: direct._confirm_own_profile(7), self._patches(dialog_closes=False))
+        assert e.value.error_code == "profile_dialog_open"
+
+    def test_no_dialog(self):
+        with patch.object(direct, "_kakao_windows", return_value=set()),              patch.object(direct, "_wait_for", side_effect=lambda pred, timeout=5.0: pred()):
+            assert direct._confirm_own_profile(7) is False
+
+    def test_owned_window_is_not_the_chat(self):
+        with patch.object(direct.win32gui, "GetClassName", return_value=direct.config.KAKAO_CHAT_WINDOW_CLASS),              patch.object(direct.win32gui, "GetWindowText", return_value="프로필 설정"),              patch.object(direct, "_owner", return_value=7):
+            assert not direct._is_chat_window(8)
 
 
 class TestSendDirect:
@@ -206,6 +271,13 @@ class TestSendDirect:
              patch.object(direct.controller, "send_message_to_room", return_value={"success": True}) as send:
             assert direct.send_direct("방", "홍길동", "안녕하세요")["sent"] is True
             send.assert_called_once_with("홍길동", "안녕하세요")
+
+    def test_send_check_is_passed_on(self):
+        with patch.object(direct, "open_direct", return_value={"success": True, "room_name": "홍길동"}),              patch.object(direct.controller, "send_message_to_room",
+                          return_value={"success": False, "error": "x", "error_code": "not_posted"}):
+            assert direct.send_direct("방", "홍길동", "t")["error_code"] == "not_posted"
+        with patch.object(direct, "open_direct", return_value={"success": True, "room_name": "홍길동"}),              patch.object(direct.controller, "send_message_to_room", return_value={"success": True, "verified": True}):
+            assert direct.send_direct("방", "홍길동", "t")["verified"] is True
 
     def test_open_failure_sends_nothing(self):
         with patch.object(direct, "open_direct", return_value={"success": False, "error": "x"}), \
