@@ -211,6 +211,29 @@ def group_senders(shot: Image.Image, labels: List[Dict], scale: float = 1.0) -> 
     return [m for _, m in groups]
 
 
+def profile_nickname_matches(text: str, nickname: str) -> bool:
+    """The profile window reads ``nickname``: same length, at most a jamo slip (박지윤 → 박지운)."""
+    if is_same_nickname(text, nickname):
+        return True
+    a, b = ocr.normalize(text), ocr.normalize(nickname)
+    return len(a) == len(b) and _jamo_similarity(a, b) >= config.DIRECT_PROFILE_MIN_SIMILARITY
+
+
+def profile_readings(img: Image.Image, lines: List[Dict]) -> List[str]:
+    """Texts of the profile window: the OCR lines, and each line's row read again
+    inverted (the nickname is white on the profile's background picture)."""
+    texts = [ln["text"] for ln in lines]
+    gray = img.convert("L")
+    for ln in lines:
+        row = gray.crop((0, max(0, int(ln["y"]) - 6), img.width, min(img.height, int(ln["y"] + ln["h"]) + 6)))
+        inverted = ImageOps.invert(row)
+        for t in (60, 90):
+            binary = inverted.point(lambda v, t=t: 0 if v < t else 255)
+            texts += [r["text"] for r in ocr.recognize(ImageOps.expand(binary, border=16, fill=255).convert("RGB"),
+                                                       scale=4.0)]
+    return texts
+
+
 def button_state(lines: List[Dict], img: Image.Image) -> Optional[str]:
     """``"enabled"`` / ``"disabled"`` for the 1:1 button of a profile window, None when absent."""
     line = ocr.find_line(lines, DIRECT_BUTTON_LABEL, threshold=0.75)
@@ -298,7 +321,7 @@ def open_direct(room_name: str, nickname: str) -> Dict:
     try:
         img = ocr.grab_window(popup)
         lines = ocr.recognize(img)
-        if not any(is_same_nickname(ln["text"], nickname) for ln in lines):
+        if not any(profile_nickname_matches(t, nickname) for t in profile_readings(img, lines)):
             raise DirectChatError("The profile window opened is not that of the requested nickname; "
                                   "nothing was pressed", "profile_mismatch")
         state = button_state(lines, img)

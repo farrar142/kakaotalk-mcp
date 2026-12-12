@@ -41,6 +41,22 @@ class TestLabelMatches:
         assert not direct.is_same_nickname("아무개", "  ")
 
 
+class TestProfileNickname:
+    def test_one_jamo_slip_same_length(self):
+        assert direct.profile_nickname_matches("박지운", "박지윤")
+
+    @pytest.mark.parametrize("read", ["박지", "박지윤님", "김지윤다", "이민수"])
+    def test_other_names(self, read):
+        assert not direct.profile_nickname_matches(read, "박지윤")
+
+    def test_white_nickname_read_again_inverted(self):
+        img = Image.new("RGB", (300, 600), (40, 160, 90))
+        lines = [line("71승卜04", x=126, y=436, w=44, h=10)]
+        with patch.object(direct.ocr, "recognize", side_effect=[[line("박지윤")], []]) as rec:
+            assert "박지윤" in direct.profile_readings(img, lines)
+        assert rec.call_count == 2
+
+
 class TestFindAvatars:
     def _shot(self):
         img = Image.new("RGB", (380, 640), (190, 205, 220))
@@ -104,14 +120,14 @@ def _room_patches(shots_lines, popup_lines, popup_alive=True):
             shown[box[1]] = ln["text"]
         return [(top, top + 40) for top in shown]
 
-    popup_results = iter([popup_lines])
+    popup_results = iter([popup_lines])  # then the profile's rows read again: nothing more
 
     return [
         patch.object(direct.controller, "find_chat_window", return_value=1),
         patch.object(direct.ocr, "grab_window", side_effect=grab),
         patch.object(direct, "find_avatars", side_effect=avatars),
         patch.object(direct, "read_label", side_effect=lambda shot, top, scale=1.0: [shown[top]]),
-        patch.object(direct.ocr, "recognize", side_effect=lambda img: next(popup_results)),
+        patch.object(direct.ocr, "recognize", side_effect=lambda img, scale=2.0: next(popup_results, [])),
         patch.object(direct, "_list_band", return_value=None),
         patch.object(direct, "dpi_scale", return_value=1.0),
         patch.object(direct, "_size", return_value=(420, 600)),

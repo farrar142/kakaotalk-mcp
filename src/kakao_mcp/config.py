@@ -126,6 +126,7 @@ DIRECT_AVATAR_BG_TOLERANCE = 40  # summed RGB difference from the background tha
 DIRECT_AVATAR_MAX_DIFF = 18  # mean gray difference (0-255) under which two pictures are the same
 DIRECT_LABEL_MIN_SIMILARITY = 0.75  # jamo similarity of a label reading to the nickname
 DIRECT_NICKNAME_MIN_SIMILARITY = 0.85
+DIRECT_PROFILE_MIN_SIMILARITY = 0.85  # jamo similarity of the profile window's nickname (same length)
 DIRECT_BUTTON_ENABLED_MAX_LUMA = 150  # darker text than this = usable button
 DIRECT_MAX_SCROLLS = 8
 DIRECT_SCROLL_NOTCHES = 5
