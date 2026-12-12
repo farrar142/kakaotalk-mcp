@@ -4,19 +4,26 @@ Path: find the participant's nickname in the room's message list (scrolling up w
 needed), click their profile picture, press "1:1 채팅" in the profile window, and
 return the title of the 1:1 chat window that opens.
 
+Sender labels are small text on the message background, which OCR of the whole
+window mostly misses. So the profile pictures are found first by their pixels, and
+only the strip beside each one is read, a few ways, and compared jamo by jamo
+(OCR slips are mostly one jamo: 가플랜 → 가를린). The profile window's nickname is
+then checked strictly before anything is pressed.
+
 Rooms whose host switched 1:1 chat off show the profile without that button (or
 with it greyed out): that is reported as ``error_code: "direct_not_allowed"``.
 Several different people with the same nickname are never guessed between:
 ``error_code: "ambiguous_nickname"`` with the candidate count.
 
-The pure parts (finding the nickname lines, telling senders apart by their
-picture, judging the button) take OCR lines / images so tests need no KakaoTalk.
+The pure parts (finding the pictures, matching labels, telling senders apart by
+their picture, judging the button) take images / text so tests need no KakaoTalk.
 """
+import difflib
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import win32gui
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps, ImageStat
 
 from . import config, controller, ocr
 from .openchat import (UIError, _kakao_windows, _post_click, _post_wheel, _size,
@@ -48,15 +55,134 @@ def is_same_nickname(text: str, nickname: str) -> bool:
         and abs(len(a) - len(b)) <= 1
 
 
-def nickname_lines(lines: List[Dict], nickname: str, list_width: float) -> List[Dict]:
-    """Sender labels reading ``nickname``: the left part of the message list only
-    (our own messages sit on the right and carry no label)."""
-    return [ln for ln in lines
-            if ln["x"] < list_width * config.DIRECT_LABEL_MAX_X_RATIO and is_same_nickname(ln["text"], nickname)]
+def _jamo(text: str) -> str:
+    """Normalized text with Hangul syllables split into jamo."""
+    out = []
+    for ch in ocr.normalize(text):
+        c = ord(ch) - 0xAC00
+        if 0 <= c < 11172:
+            out += [chr(0x1100 + c // 588), chr(0x1161 + c % 588 // 28)]
+            if c % 28:
+                out.append(chr(0x11A7 + c % 28))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _jamo_similarity(a: str, b: str) -> float:
+    ja, jb = _jamo(a), _jamo(b)
+    return difflib.SequenceMatcher(None, ja, jb).ratio() if ja and jb else 0.0
+
+
+def label_matches(text: str, nickname: str) -> bool:
+    """OCR of a sender label strip ``text`` reads ``nickname``, allowing OCR slips
+    (a jamo here and there, or a lost first/last syllable of a long nickname).
+    Loose on purpose: the profile window is checked strictly before pressing."""
+    a, b = ocr.normalize(text), ocr.normalize(nickname)
+    if not a or not b:
+        return False
+    if _jamo_similarity(a, b) >= config.DIRECT_LABEL_MIN_SIMILARITY:
+        return True
+    if 3 <= len(a) < len(b):
+        return any(_jamo_similarity(a, part) >= config.DIRECT_LABEL_MIN_SIMILARITY
+                   for part in (b[:len(a)], b[-len(a):]))
+    return False
+
+
+def find_avatars(shot: Image.Image, scale: float = 1.0,
+                 band: Optional[Tuple[int, int]] = None) -> List[Tuple[int, int]]:
+    """(top, bottom) of the profile pictures in the message list's left column.
+
+    A picture is a run of rows that differ from the background (sampled at the
+    window's left margin) over the picture column, as tall as a picture, with
+    background just right of it (date lines and notices run across that gap).
+    ``band`` limits the rows (the message list), so the header's room icon is skipped.
+    """
+    img = shot.convert("RGB")
+    pix = img.load()
+    w, h = img.size
+    x0 = int((config.DIRECT_AVATAR_CENTER_X - config.DIRECT_AVATAR_SIZE / 2) * scale)
+    x1 = int((config.DIRECT_AVATAR_CENTER_X + config.DIRECT_AVATAR_SIZE / 2) * scale)
+    bg_x, tol = int(config.DIRECT_AVATAR_BG_X * scale), config.DIRECT_AVATAR_BG_TOLERANCE
+    lo_h, hi_h = (config.DIRECT_AVATAR_SIZE - 6) * scale, (config.DIRECT_AVATAR_SIZE + 6) * scale
+    differs = lambda p, q: sum(abs(i - j) for i, j in zip(p, q)) > tol
+    top, bottom = band or (0, h)
+    found, start = [], None
+    for y in range(max(0, top), min(h, bottom)):
+        bg = pix[bg_x, y]
+        hit = sum(differs(pix[x, y], bg) for x in range(x0, x1)) > (x1 - x0) / 4
+        if hit and start is None:
+            start = y
+        elif not hit and start is not None:
+            ry = start + int(4 * scale)
+            gap_clear = not any(differs(pix[x, ry], pix[bg_x, ry]) for x in (x1, x1 + 1))
+            if lo_h <= y - start <= hi_h and gap_clear:
+                found.append((start, y))
+            start = None
+    return found
+
+
+_LABEL_PREFIX = "보낸사람"  # a known word before short labels: OCR drops lines of one or two syllables
+
+
+def _label_variants(strip: Image.Image, scale: float) -> List[Tuple[Image.Image, float]]:
+    """The strip prepared a few ways; each reads some labels the others miss."""
+    hist = strip.histogram()
+    n, acc, hi = sum(hist), 0, 255
+    for v, c in enumerate(hist):  # 60th percentile ≈ background
+        acc += c
+        if acc >= n * 0.6:
+            hi = v
+            break
+    stretched = strip.point(lambda v: max(0, min(255, (v - 25) * 255 // max(1, hi - 25))))
+    binary = strip.point(lambda v: 0 if v < 120 else 255)
+
+    def prefixed(img):
+        font = ImageFont.truetype("malgun.ttf", max(8, int(12 * scale)))
+        pre = Image.new("L", (int(70 * scale), img.height), 255)
+        ImageDraw.Draw(pre).text((2, (img.height - 16 * scale) // 2), _LABEL_PREFIX, fill=0, font=font)
+        out = Image.new("L", (pre.width + img.width, img.height), 255)
+        out.paste(pre, (0, 0))
+        out.paste(img, (pre.width, 0))
+        return out
+
+    pad = lambda img: ImageOps.expand(img, border=int(16 * scale), fill=255)
+    return [(pad(binary), 4.0), (pad(prefixed(stretched)), 4.0), (pad(prefixed(binary)), 3.0)]
+
+
+def read_label(shot: Image.Image, top: int, scale: float = 1.0) -> List[str]:
+    """OCR readings of the sender label beside the picture whose top is ``top``."""
+    w = shot.width
+    strip = shot.convert("L").crop((int(config.DIRECT_LABEL_X * scale), top - int(7 * scale),
+                                    int(w * config.DIRECT_LABEL_MAX_X_RATIO), top + int(17 * scale)))
+    texts = []
+    for img, ocr_scale in _label_variants(strip, scale):
+        for ln in ocr.recognize(img.convert("RGB"), scale=ocr_scale):
+            t = ln["text"].replace(_LABEL_PREFIX, "").strip()
+            if ocr.normalize(t):
+                texts.append(t)
+    return texts
+
+
+def sender_labels(shot: Image.Image, nickname: str, scale: float = 1.0,
+                  band: Optional[Tuple[int, int]] = None) -> List[Dict]:
+    """Senders in ``shot`` whose label reads ``nickname``, with their picture box.
+    Our own messages sit on the right without a picture, so they never show up."""
+    x0 = int((config.DIRECT_AVATAR_CENTER_X - config.DIRECT_AVATAR_SIZE / 2) * scale)
+    x1 = int((config.DIRECT_AVATAR_CENTER_X + config.DIRECT_AVATAR_SIZE / 2) * scale)
+    found = []
+    for top, bottom in find_avatars(shot, scale, band):
+        texts = read_label(shot, top, scale)
+        match = next((t for t in texts if label_matches(t, nickname)), None)
+        if match is not None:
+            found.append({"text": match, "y": top, "h": bottom - top, "avatar": (x0, top, x1, bottom)})
+    return found
 
 
 def avatar_box(line: Dict, scale: float = 1.0) -> tuple:
     """Profile picture box of the sender label ``line`` (window pixels)."""
+    if "avatar" in line:
+        return line["avatar"]
     size = config.DIRECT_AVATAR_SIZE * scale
     cx = config.DIRECT_AVATAR_CENTER_X * scale
     cy = line["y"] + line["h"] / 2 + config.DIRECT_AVATAR_CENTER_DY * scale
@@ -103,11 +229,11 @@ def _locate_sender(room: int, nickname: str) -> Dict:
     (window pixels) of the single person with that name."""
     scale = dpi_scale(room)
     w, h = _size(room)
+    band = _list_band(room)
     prev = None
     for step in range(config.DIRECT_MAX_SCROLLS + 1):
         shot = ocr.grab_window(room)
-        lines = ocr.recognize(shot)
-        found = nickname_lines(lines, nickname, w)
+        found = sender_labels(shot, nickname, scale, band)
         if found:
             groups = group_senders(shot, found, scale)
             if len(groups) > 1:
@@ -123,6 +249,16 @@ def _locate_sender(room: int, nickname: str) -> Dict:
         time.sleep(config.DIRECT_SCROLL_WAIT_SEC)
     raise DirectChatError(f"No message from '{nickname}' found in the loaded history of the room",
                           "nickname_not_found")
+
+
+def _list_band(room: int) -> Optional[Tuple[int, int]]:
+    """Rows of the room window covered by its message list (None when not found)."""
+    lst = controller.find_child_window_recursive(room, config.KAKAO_LIST_CONTROL_CLASS)
+    if not lst:
+        return None
+    top = win32gui.GetWindowRect(room)[1]
+    r = win32gui.GetWindowRect(lst)
+    return r[1] - top, r[3] - top
 
 
 def _open_profile(room: int, label: Dict) -> int:

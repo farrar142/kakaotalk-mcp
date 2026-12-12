@@ -115,13 +115,16 @@ PROFILE_DIALOG_SIZE_TOLERANCE = 3
 DIALOG_BUTTON_FROM_BOTTOM = 41
 ROOM_MENU_ICON_OFFSET = (22, 57)  # chat room ≡ menu: (from right edge, y)
 
-# 1:1 chat from a participant's profile (direct.py); picture geometry is relative to the sender label, 100% scale.
-# Unmeasured defaults: calibrate on the VM (see the PR's VM checklist).
+# 1:1 chat from a participant's profile (direct.py); window pixels at 100% scale, measured on the VM 2026-12-13.
 DIRECT_LABEL_MAX_X_RATIO = 0.6  # sender labels sit in the left part of the message list
-DIRECT_AVATAR_SIZE = 40
-DIRECT_AVATAR_CENTER_X = 34  # picture center from the window's left edge
-DIRECT_AVATAR_CENTER_DY = 18  # picture center below the label's middle
+DIRECT_LABEL_X = 60  # left edge of the label strip read beside a picture
+DIRECT_AVATAR_SIZE = 40  # pictures span x 16-55
+DIRECT_AVATAR_CENTER_X = 36  # picture center from the window's left edge
+DIRECT_AVATAR_CENTER_DY = 12  # picture center below the label's middle
+DIRECT_AVATAR_BG_X = 6  # background sample left of the pictures
+DIRECT_AVATAR_BG_TOLERANCE = 40  # summed RGB difference from the background that counts as picture
 DIRECT_AVATAR_MAX_DIFF = 18  # mean gray difference (0-255) under which two pictures are the same
+DIRECT_LABEL_MIN_SIMILARITY = 0.75  # jamo similarity of a label reading to the nickname
 DIRECT_NICKNAME_MIN_SIMILARITY = 0.85
 DIRECT_BUTTON_ENABLED_MAX_LUMA = 150  # darker text than this = usable button
 DIRECT_MAX_SCROLLS = 8

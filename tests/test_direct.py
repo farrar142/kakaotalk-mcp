@@ -20,19 +20,44 @@ def shot_with_avatars(colors):
     return img
 
 
-class TestNicknameLines:
-    def test_exact_and_ocr_noise(self):
-        lines = [line("홍길동"), line("홍 길 동 ", y=200), line("홍길동님 안녕하세요", y=300)]
-        assert [ln["y"] for ln in direct.nickname_lines(lines, "홍길동", 420)] == [100, 200]
+class TestLabelMatches:
+    @pytest.mark.parametrize("read, nickname", [
+        ("홍길동", "홍길동"), ("홍 길 동 ", "홍길동"),
+        # OCR slips seen on the VM: one jamo off, a lost first syllable, a badge after the name
+        ("가를린", "가플랜"), ("하나들들", "하나둘둘"), ("서지인", "서지언"), ("쁜 여부지", "기쁜 어부지"),
+        ("Minho ParkKk", "Minho Park"),
+    ])
+    def test_reads_with_ocr_slips(self, read, nickname):
+        assert direct.label_matches(read, nickname)
 
-    def test_message_text_containing_nickname_is_not_a_label(self):
-        assert direct.nickname_lines([line("저는 외주개발자입니다")], "외주개발자", 420) == []
-
-    def test_own_messages_on_the_right_ignored(self):
-        assert direct.nickname_lines([line("홍길동", x=300)], "홍길동", 420) == []
+    @pytest.mark.parametrize("read, nickname", [
+        ("다른사람", "홍길동"), ("가나다", "라마"), ("민수", "지호"), ("저는 외주개발자입니다", "외주개발자"),
+    ])
+    def test_other_names_do_not_match(self, read, nickname):
+        assert not direct.label_matches(read, nickname)
 
     def test_empty_nickname_never_matches(self):
+        assert not direct.label_matches("아무개", "  ")
         assert not direct.is_same_nickname("아무개", "  ")
+
+
+class TestFindAvatars:
+    def _shot(self):
+        img = Image.new("RGB", (380, 640), (190, 205, 220))
+        img.paste(Image.new("RGB", (40, 40), (240, 160, 40)), (16, 212))  # a picture
+        img.paste(Image.new("RGB", (40, 40), (60, 90, 60)), (16, 315))  # another
+        img.paste(Image.new("RGB", (60, 40), (120, 120, 120)), (60, 212))  # its message, past the gap
+        img.paste(Image.new("RGB", (348, 26), (150, 160, 170)), (16, 272))  # a date line across the gap
+        img.paste(Image.new("RGB", (40, 22), (90, 90, 90)), (16, 400))  # too short for a picture
+        img.paste(Image.new("RGB", (40, 40), (40, 40, 40)), (14, 38))  # header room icon
+        return img
+
+    def test_pictures_only(self):
+        assert direct.find_avatars(self._shot(), band=(88, 520)) == [(212, 252), (315, 355)]
+
+    def test_band_skips_header(self):
+        assert (38, 78) in direct.find_avatars(self._shot())
+        assert (38, 78) not in direct.find_avatars(self._shot(), band=(88, 520))
 
 
 class TestGroupSenders:
@@ -64,24 +89,30 @@ class TestButtonState:
 
 
 def _room_patches(shots_lines, popup_lines, popup_alive=True):
-    """Patch the screen/OS layer: the room shows `shots_lines` (one OCR result per scroll step)."""
-    results = iter(shots_lines)
-    popup_results = iter([popup_lines])
-    recognized = {"room": results, "popup": popup_results}
-
-    state = {"now": "room"}
+    """Patch the screen/OS layer: the room shows `shots_lines` (the sender labels of
+    each scroll step, a picture at each label's `y`); the profile window OCRs as `popup_lines`."""
+    steps = iter(shots_lines)
+    shown = {}
 
     def grab(hwnd):
-        state["now"] = "room" if hwnd == 1 else "popup"
         return shot_with_avatars([(200, 50, 50)] * 3)
 
-    def recognize(img):
-        return next(recognized[state["now"]])
+    def avatars(shot, scale=1.0, band=None):
+        shown.clear()
+        for ln in next(steps):
+            box = direct.avatar_box(ln)
+            shown[box[1]] = ln["text"]
+        return [(top, top + 40) for top in shown]
+
+    popup_results = iter([popup_lines])
 
     return [
         patch.object(direct.controller, "find_chat_window", return_value=1),
         patch.object(direct.ocr, "grab_window", side_effect=grab),
-        patch.object(direct.ocr, "recognize", side_effect=recognize),
+        patch.object(direct, "find_avatars", side_effect=avatars),
+        patch.object(direct, "read_label", side_effect=lambda shot, top, scale=1.0: [shown[top]]),
+        patch.object(direct.ocr, "recognize", side_effect=lambda img: next(popup_results)),
+        patch.object(direct, "_list_band", return_value=None),
         patch.object(direct, "dpi_scale", return_value=1.0),
         patch.object(direct, "_size", return_value=(420, 600)),
         patch.object(direct, "_post_wheel"),
