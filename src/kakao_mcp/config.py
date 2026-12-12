@@ -114,6 +114,27 @@ PROFILE_DIALOG_WITH_CHOICE = (300, 307)
 PROFILE_DIALOG_SIZE_TOLERANCE = 3
 DIALOG_BUTTON_FROM_BOTTOM = 41
 ROOM_MENU_ICON_OFFSET = (22, 57)  # chat room ≡ menu: (from right edge, y)
+
+# 1:1 chat from a participant's profile (direct.py); window pixels at 100% scale, measured on the VM 2026-12-13.
+DIRECT_LABEL_MAX_X_RATIO = 0.6  # sender labels sit in the left part of the message list
+DIRECT_LABEL_X = 60  # left edge of the label strip read beside a picture
+DIRECT_AVATAR_SIZE = 40  # pictures span x 16-55
+DIRECT_AVATAR_CENTER_X = 36  # picture center from the window's left edge
+DIRECT_AVATAR_CENTER_DY = 12  # picture center below the label's middle
+DIRECT_AVATAR_BG_X = 6  # background sample left of the pictures
+DIRECT_AVATAR_BG_TOLERANCE = 40  # summed RGB difference from the background that counts as picture
+DIRECT_AVATAR_MAX_DIFF = 18  # mean gray difference (0-255) under which two pictures are the same
+DIRECT_LABEL_MIN_SIMILARITY = 0.75  # jamo similarity of a label reading to the nickname
+DIRECT_NICKNAME_MIN_SIMILARITY = 0.85
+DIRECT_PROFILE_MIN_SIMILARITY = 0.85  # jamo similarity of the profile window's nickname (same length)
+DIRECT_BUTTON_ENABLED_MIN_LUMA = 200  # brightest pixel of the 1:1 label: 255 (white) on every profile seen; no greyed one seen
+DIRECT_MAX_SCROLLS = 8
+DIRECT_SCROLL_NOTCHES = 5
+DIRECT_SCROLL_WAIT_SEC = 0.6
+DIRECT_HEADER_AVATAR_BOX = (14, 38, 54, 78)  # picture in a chat window's header
+DIRECT_HEADER_COUNT_BOX = (78, 60, 160, 76)  # member count right of the header's person icon
+DIRECT_HEADER_COUNT_MAX_WIDTH = 9  # one digit is 4-6 px wide, two digits 13+
+DIRECT_PROFILE_DIALOG_WAIT_SEC = 1.5  # for the 1:1 chat's "프로필 설정" (which of our profiles to show)
 FORM_OPTION_CHECK_X = 32  # radio/checkbox column on the create form
 FORM_CONFIRM_FROM_CENTER = 69  # "확인" sits right of the form center
 FORM_CANCEL_FROM_RIGHT = 62
