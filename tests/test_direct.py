@@ -196,14 +196,15 @@ class TestOpenDirect:
         patches.append(patch.object(direct, "_wait_new_window", return_value=7))
         patches.append(patch.object(direct.win32gui, "GetWindowText", return_value="홍길동"))
         patches.append(patch.object(direct, "_confirm_own_profile", return_value=True))
-        patches.append(patch.object(direct, "_open_direct_window", return_value=None))
+        patches.append(patch.object(direct, "_windows_titled", return_value=[]))
         patches.append(patch.object(direct, "button_state", return_value="enabled"))
         result, _ = _run(lambda: direct.open_direct("방", "홍길동"), patches)
-        assert result == {"success": True, "room_name": "홍길동", "from_room": "방", "own_profile_confirmed": True}
+        assert result == {"success": True, "room_name": "홍길동", "from_room": "방", "hwnd": 7,
+                          "own_profile_confirmed": True}
 
 
 class TestAlreadyOpen:
-    def _patches(self, new_window):
+    def _patches(self, new_window, titled=(9,), is_direct=True):
         patches = _room_patches([[line("홍길동")]], [line("홍길동", y=40), line("1:1오픈채팅", x=100, y=150, w=40)])
         patches += [
             patch.object(direct, "_post_click"),
@@ -212,18 +213,48 @@ class TestAlreadyOpen:
             patch.object(direct.win32gui, "GetWindowText", return_value="홍길동"),
             patch.object(direct, "button_state", return_value="enabled"),
             patch.object(direct, "_confirm_own_profile", return_value=False),
-            patch.object(direct, "_open_direct_window", return_value=9),
+            patch.object(direct, "_windows_titled", return_value=list(titled)),
+            patch.object(direct, "is_direct_with", return_value=is_direct),
         ]
         return patches
 
     def test_existing_window_is_used_after_one_press(self):
         result, mocks = _run(lambda: direct.open_direct("방", "홍길동"), self._patches(None))
-        assert result == {"success": True, "room_name": "홍길동", "from_room": "방", "already_open": True}
-        assert mocks[-7].call_count == 1  # _post_click: pressed once, not retried
+        assert result == {"success": True, "room_name": "홍길동", "from_room": "방", "hwnd": 9, "already_open": True}
+        assert mocks[-8].call_count == 1  # _post_click: pressed once, not retried
+
+    def test_same_title_window_of_someone_else_is_not_used(self):
+        with pytest.raises(direct.DirectChatError) as e:
+            _run(lambda: direct.open_direct("방", "홍길동"), self._patches(None, is_direct=False))
+        assert e.value.error_code == "direct_not_confirmed"
+
+    def test_two_windows_with_that_title(self):
+        with pytest.raises(direct.DirectChatError) as e:
+            _run(lambda: direct.open_direct("방", "홍길동"), self._patches(None, titled=(8, 9)))
+        assert (e.value.error_code, e.value.extra) == ("ambiguous_chat_window", {"windows": 2})
 
     def test_new_window_wins(self):
-        result, _ = _run(lambda: direct.open_direct("방", "홍길동"), self._patches(7))
-        assert result["own_profile_confirmed"] is False and "already_open" not in result
+        result, _ = _run(lambda: direct.open_direct("방", "홍길동"), self._patches(7, titled=()))
+        assert result["hwnd"] == 7 and result["own_profile_confirmed"] is False and "already_open" not in result
+
+
+class TestHeader:
+    def _header(self, picture_color, count_width):
+        img = Image.new("RGB", (380, 640), (190, 205, 220))
+        img.paste(Image.new("RGB", (40, 40), picture_color), (14, 38))
+        img.paste(Image.new("RGB", (10, 12), (60, 60, 60)), (67, 62))  # person icon
+        img.paste(Image.new("RGB", (count_width, 10), (60, 60, 60)), (81, 63))  # the count
+        return img
+
+    def test_one_digit_count(self):
+        assert direct.few_members(self._header((200, 50, 50), 6))
+        assert not direct.few_members(self._header((200, 50, 50), 27))  # e.g. 1426
+
+    def test_header_picture_must_be_theirs(self):
+        theirs = Image.new("RGB", (40, 40), (200, 50, 50))
+        assert direct.is_direct_with(self._header((200, 50, 50), 6), theirs)
+        assert not direct.is_direct_with(self._header((30, 30, 200), 6), theirs)
+        assert not direct.is_direct_with(self._header((200, 50, 50), 20), theirs)  # a group
 
 
 class TestOwnProfileDialog:
@@ -267,16 +298,35 @@ class TestOwnProfileDialog:
 
 class TestSendDirect:
     def test_sends_in_the_opened_chat(self):
-        with patch.object(direct, "open_direct", return_value={"success": True, "room_name": "홍길동"}), \
+        with patch.object(direct, "open_direct", return_value={"success": True, "room_name": "홍길동", "hwnd": 7}), \
+             patch.object(direct, "_windows_titled", return_value=[7]), \
              patch.object(direct.controller, "send_message_to_room", return_value={"success": True}) as send:
             assert direct.send_direct("방", "홍길동", "안녕하세요")["sent"] is True
             send.assert_called_once_with("홍길동", "안녕하세요")
 
+    def test_two_windows_with_the_title_sends_nothing(self):
+        with patch.object(direct, "open_direct", return_value={"success": True, "room_name": "홍길동", "hwnd": 7}), \
+             patch.object(direct, "_windows_titled", return_value=[5, 7]), \
+             patch.object(direct.controller, "send_message_to_room") as send:
+            assert direct.send_direct("방", "홍길동", "t")["error_code"] == "ambiguous_chat_window"
+            send.assert_not_called()
+
+    def test_title_now_names_another_window_sends_nothing(self):
+        with patch.object(direct, "open_direct", return_value={"success": True, "room_name": "홍길동", "hwnd": 7}), \
+             patch.object(direct, "_windows_titled", return_value=[5]), \
+             patch.object(direct.controller, "send_message_to_room") as send:
+            assert direct.send_direct("방", "홍길동", "t")["error_code"] == "ambiguous_chat_window"
+            send.assert_not_called()
+
     def test_send_check_is_passed_on(self):
-        with patch.object(direct, "open_direct", return_value={"success": True, "room_name": "홍길동"}),              patch.object(direct.controller, "send_message_to_room",
+        with patch.object(direct, "open_direct", return_value={"success": True, "room_name": "홍길동", "hwnd": 7}), \
+             patch.object(direct, "_windows_titled", return_value=[7]), \
+             patch.object(direct.controller, "send_message_to_room",
                           return_value={"success": False, "error": "x", "error_code": "not_posted"}):
             assert direct.send_direct("방", "홍길동", "t")["error_code"] == "not_posted"
-        with patch.object(direct, "open_direct", return_value={"success": True, "room_name": "홍길동"}),              patch.object(direct.controller, "send_message_to_room", return_value={"success": True, "verified": True}):
+        with patch.object(direct, "open_direct", return_value={"success": True, "room_name": "홍길동", "hwnd": 7}), \
+             patch.object(direct, "_windows_titled", return_value=[7]), \
+             patch.object(direct.controller, "send_message_to_room", return_value={"success": True, "verified": True}):
             assert direct.send_direct("방", "홍길동", "t")["verified"] is True
 
     def test_open_failure_sends_nothing(self):

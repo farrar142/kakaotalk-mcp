@@ -260,6 +260,25 @@ def button_state(lines: List[Dict], img: Image.Image) -> Optional[str]:
     return "enabled" if bright >= config.DIRECT_BUTTON_ENABLED_MIN_LUMA else "disabled"
 
 
+def few_members(header: Image.Image, scale: float = 1.0) -> bool:
+    """The member count beside the person icon of a chat window header is one digit
+    (OCR does not read a lone digit, so the width of the digits is measured)."""
+    img = header.convert("RGB")
+    pix = img.load()
+    x0, y0, x1, y1 = (int(v * scale) for v in config.DIRECT_HEADER_COUNT_BOX)
+    bg = pix[x1, (y0 + y1) // 2]
+    cols = [x for x in range(x0, x1)
+            if any(sum(abs(a - b) for a, b in zip(pix[x, y], bg)) > 60 for y in range(y0, y1))]
+    return bool(cols) and cols[-1] - cols[0] + 1 <= config.DIRECT_HEADER_COUNT_MAX_WIDTH * scale
+
+
+def is_direct_with(window_shot: Image.Image, picture: Image.Image, scale: float = 1.0) -> bool:
+    """``window_shot`` is a 1:1 open chat with the person whose room picture is ``picture``:
+    the header shows that picture and one-digit member count (a 1:1 shows 2)."""
+    box = tuple(int(v * scale) for v in config.DIRECT_HEADER_AVATAR_BOX)
+    return same_picture(window_shot.crop(box), picture) and few_members(window_shot, scale)
+
+
 # ---------------------------------------------------------------------------
 # UI steps
 # ---------------------------------------------------------------------------
@@ -281,7 +300,9 @@ def _locate_sender(room: int, nickname: str) -> Dict:
                     f"{len(groups)} different participants named '{nickname}' are visible in the room; "
                     "not choosing between them", "ambiguous_nickname", candidates=len(groups))
             # the most recent label shows the picture best (bottom-most)
-            return max(groups[0], key=lambda ln: ln["y"])
+            label = dict(max(groups[0], key=lambda ln: ln["y"]))
+            label["picture"] = shot.crop(avatar_box(label, scale))
+            return label
         if prev is not None and not ImageChops.difference(prev.convert("L"), shot.convert("L")).getbbox():
             break  # the view did not move: top of the history
         prev = shot
@@ -350,7 +371,12 @@ def open_direct(room_name: str, nickname: str) -> Dict:
         button = find_button(lines)
         before = _kakao_windows()
         # A 1:1 chat already open with them gets no new window: press once, then use it
-        existing = _open_direct_window(nickname)
+        same_title = _windows_titled(nickname)
+        if len(same_title) > 1:
+            raise DirectChatError(f"{len(same_title)} chat windows are titled '{nickname}'; not choosing "
+                                  "between them (close the others)", "ambiguous_chat_window",
+                                  windows=len(same_title))
+        existing = same_title[0] if same_title else None
         chat = None
         for attempt in range(1 if existing else config.BACKGROUND_CLICK_ATTEMPTS):
             if attempt:
@@ -364,13 +390,17 @@ def open_direct(room_name: str, nickname: str) -> Dict:
         if chat is None and not existing:
             chat = _wait_new_window(before, _is_chat_window, timeout=2.0)
         if chat is None and existing:
+            if not is_direct_with(ocr.grab_window(existing), label["picture"], dpi_scale(existing)):
+                raise DirectChatError(f"A chat window titled '{nickname}' is open but is not shown to be the "
+                                      "1:1 with this participant (header picture / member count differ); "
+                                      "nothing sent", "direct_not_confirmed")
             return {"success": True, "room_name": win32gui.GetWindowText(existing), "from_room": room_name,
-                    "already_open": True}
+                    "hwnd": existing, "already_open": True}
         if chat is None:
             raise DirectChatError("The 1:1 chat window did not open", "direct_not_opened")
         confirmed = _confirm_own_profile(chat)
         return {"success": True, "room_name": win32gui.GetWindowText(chat), "from_room": room_name,
-                "own_profile_confirmed": confirmed}
+                "hwnd": chat, "own_profile_confirmed": confirmed}
     finally:
         if win32gui.IsWindow(popup):
             _close(popup)
@@ -382,11 +412,9 @@ def _is_chat_window(hwnd: int) -> bool:
             and not _owner(hwnd))
 
 
-def _open_direct_window(nickname: str) -> Optional[int]:
-    """An open chat window titled exactly ``nickname`` (a 1:1 chat is titled with their nickname)."""
-    want = ocr.normalize(nickname)
-    return next((w["hwnd"] for w in controller.list_chat_windows()
-                 if ocr.normalize(w["title"]) == want and _is_chat_window(w["hwnd"])), None)
+def _windows_titled(title: str) -> List[int]:
+    """Open chat windows titled exactly ``title`` (a 1:1 chat is titled with their nickname)."""
+    return [w["hwnd"] for w in controller.list_chat_windows() if w["title"] == title]
 
 
 def _confirm_own_profile(chat: int) -> bool:
@@ -417,6 +445,12 @@ def send_direct(room_name: str, nickname: str, text: str) -> Dict:
     opened = open_direct(room_name, nickname)
     if not opened.get("success"):
         return opened
+    # send_message_to_room picks the window by title: send only when that is the one opened
+    same_title = _windows_titled(opened["room_name"])
+    if same_title != [opened.get("hwnd")]:
+        return {"success": False, "error_code": "ambiguous_chat_window", "room_name": opened["room_name"],
+                "error": f"{len(same_title)} chat windows are titled '{opened['room_name']}' (or the opened one "
+                         "is gone); nothing sent"}
     sent = controller.send_message_to_room(opened["room_name"], text)
     # verified / warning (sent) and error_code (not sent) come from the send's own check
     extra = {k: sent[k] for k in ("verified", "warning", "error_code") if sent.get(k) is not None}

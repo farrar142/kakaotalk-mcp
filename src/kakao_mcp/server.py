@@ -637,7 +637,10 @@ def kakao_open_openchat_direct(room_name: str, nickname: str) -> Dict:
     their profile has no 1:1 button; default Kakao Friends profiles have none),
     ambiguous_nickname (several different people
     with that nickname; `candidates` = how many), nickname_not_found (no
-    message from them in the loaded history), profile_mismatch.
+    message from them in the loaded history), profile_mismatch,
+    ambiguous_chat_window (several windows carry that title), direct_not_confirmed
+    (a window with that title is open but is not shown to be this 1:1).
+    `already_open` is true when their 1:1 window was already open.
 
     Args:
         room_name: Exact title of the open chat room window.
