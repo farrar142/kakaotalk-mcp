@@ -630,11 +630,12 @@ def kakao_leave_room(room_name: str, confirm: bool = False) -> Dict:
 def kakao_open_openchat_direct(room_name: str, nickname: str) -> Dict:
     """Open the 1:1 chat with a participant of an open chat room: finds their
     nickname in the room's messages (scrolling up), opens their profile and
-    presses "1:1 채팅". Returns the 1:1 window title in `room_name`, usable with
+    presses "1:1오픈채팅". Returns the 1:1 window title in `room_name`, usable with
     kakao_send_message. The room window must be open.
 
     Errors (error_code): direct_not_allowed ("1:1 not allowed in this room":
-    the host turned 1:1 off), ambiguous_nickname (several different people
+    their profile has no 1:1 button; default Kakao Friends profiles have none),
+    ambiguous_nickname (several different people
     with that nickname; `candidates` = how many), nickname_not_found (no
     message from them in the loaded history), profile_mismatch.
 

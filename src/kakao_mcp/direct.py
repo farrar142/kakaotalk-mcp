@@ -1,7 +1,7 @@
 """Open an open chat 1:1 conversation with a participant of a room.
 
 Path: find the participant's nickname in the room's message list (scrolling up when
-needed), click their profile picture, press "1:1 채팅" in the profile window, and
+needed), click their profile picture, press "1:1오픈채팅" in the profile window, and
 return the title of the 1:1 chat window that opens.
 
 Sender labels are small text on the message background, which OCR of the whole
@@ -10,8 +10,11 @@ only the strip beside each one is read, a few ways, and compared jamo by jamo
 (OCR slips are mostly one jamo: 가플랜 → 가를린). The profile window's nickname is
 then checked strictly before anything is pressed.
 
-Rooms whose host switched 1:1 chat off show the profile without that button (or
-with it greyed out): that is reported as ``error_code: "direct_not_allowed"``.
+A profile without the "1:1오픈채팅" button is reported as
+``error_code: "direct_not_allowed"``. On the VM (2026-12-13) the button showed on
+open profiles (those with "프로필 보기") and not on the default Kakao Friends
+picture profiles (only "차단") nor on a host joined without an open profile; no
+room setting for it was found.
 Several different people with the same nickname are never guessed between:
 ``error_code: "ambiguous_nickname"`` with the candidate count.
 
@@ -30,7 +33,7 @@ from .openchat import (UIError, _kakao_windows, _post_click, _post_wheel, _size,
                        _wait_new_window, WM_CLOSE)
 from .screen import dpi_scale, px
 
-DIRECT_BUTTON_LABEL = "1:1 채팅"
+DIRECT_BUTTON_LABEL = "1:1오픈채팅"
 
 
 class DirectChatError(UIError):
@@ -234,13 +237,26 @@ def profile_readings(img: Image.Image, lines: List[Dict]) -> List[str]:
     return texts
 
 
+def find_button(lines: List[Dict]) -> Optional[Dict]:
+    """The "1:1오픈채팅" label of a profile window (OCR reads it 1:1으픈재팅, or as one
+    line with "프로필 보기" beside it, so words are looked at one by one)."""
+    for ln in lines:
+        for word in ln.get("words") or [ln]:
+            t = ocr.normalize(word["text"])
+            if "오픈채팅" in t or ocr.similarity(t, DIRECT_BUTTON_LABEL) >= 0.75:
+                return word
+    return None
+
+
 def button_state(lines: List[Dict], img: Image.Image) -> Optional[str]:
-    """``"enabled"`` / ``"disabled"`` for the 1:1 button of a profile window, None when absent."""
-    line = ocr.find_line(lines, DIRECT_BUTTON_LABEL, threshold=0.75)
-    if line is None:
+    """``"enabled"`` / ``"disabled"`` for the 1:1 button of a profile window, None when absent.
+    The label is white on the profile's background, so a usable one has white in it."""
+    word = find_button(lines)
+    if word is None:
         return None
-    dark = ocr.line_darkness(img, line)
-    return "enabled" if dark <= config.DIRECT_BUTTON_ENABLED_MAX_LUMA else "disabled"
+    box = (int(word["x"]), int(word["y"]), int(word["x"] + word["w"]) + 1, int(word["y"] + word["h"]) + 1)
+    _, bright = img.crop(box).convert("L").getextrema()
+    return "enabled" if bright >= config.DIRECT_BUTTON_ENABLED_MIN_LUMA else "disabled"
 
 
 # ---------------------------------------------------------------------------
@@ -326,10 +342,11 @@ def open_direct(room_name: str, nickname: str) -> Dict:
                                   "nothing was pressed", "profile_mismatch")
         state = button_state(lines, img)
         if state != "enabled":
-            raise DirectChatError("1:1 not allowed in this room (the host turned off 1:1 chat: "
-                                  f"the profile has no usable '{DIRECT_BUTTON_LABEL}' button)",
+            raise DirectChatError("1:1 not allowed in this room with this participant (their profile "
+                                  f"has no usable '{DIRECT_BUTTON_LABEL}' button: seen on default "
+                                  "Kakao Friends profiles and on a host without an open profile)",
                                   "direct_not_allowed")
-        button = ocr.find_line(lines, DIRECT_BUTTON_LABEL, threshold=0.75)
+        button = find_button(lines)
         before = _kakao_windows()
         chat = None
         for attempt in range(config.BACKGROUND_CLICK_ATTEMPTS):

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `kakao_open_openchat_direct(room_name, nickname)` / `kakao_send_openchat_direct(room_name, nickname, text)` — 오픈채팅방 참여자 프로필에서 「1:1 채팅」을 열고(보내기까지). 1:1을 막은 방은 `error_code: "direct_not_allowed"`, 같은 닉네임의 다른 사람이 여럿이면 `ambiguous_nickname`(`candidates`)
+- `kakao_open_openchat_direct(room_name, nickname)` / `kakao_send_openchat_direct(room_name, nickname, text)` — 오픈채팅방 참여자 프로필에서 「1:1오픈채팅」을 눌러 열고(보내기까지). 프로필에 그 단추가 없으면 `error_code: "direct_not_allowed"`, 같은 닉네임의 다른 사람이 여럿이면 `ambiguous_nickname`(`candidates`)
 - 대화 기록 DB (SQLite, `history.db`): `kakao_history_record` / `kakao_history_stop` / `kakao_history_status` / `kakao_history_search`
   - 방별 주기 수집(최소 10초), 기록 대상은 DB에 남아 서버 재시작 후 이어서 수집
   - 날짜·기간·키워드·보낸 사람·최근 N건 검색

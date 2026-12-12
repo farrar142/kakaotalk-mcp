@@ -103,7 +103,9 @@ async def _recognize_async(img: Image.Image):
         y0 = min(r.y for r in rects)
         x1 = max(r.x + r.width for r in rects)
         y1 = max(r.y + r.height for r in rects)
-        lines.append({"text": line.text, "x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0})
+        lines.append({"text": line.text, "x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0,
+                      "words": [{"text": w.text, "x": r.x, "y": r.y, "w": r.width, "h": r.height}
+                                for w, r in zip(words, rects)]})
     return lines
 
 
@@ -115,10 +117,11 @@ def recognize(img: Image.Image, scale: float = 2.0) -> List[Dict]:
     src = img.resize((int(img.width * scale), int(img.height * scale)), Image.LANCZOS)
     lines = _executor.submit(asyncio.run, _recognize_async(src)).result(timeout=30)
     for ln in lines:
-        for k in ("x", "y", "w", "h"):
-            ln[k] = ln[k] / scale
-        ln["cx"] = ln["x"] + ln["w"] / 2
-        ln["cy"] = ln["y"] + ln["h"] / 2
+        for box in [ln] + ln["words"]:
+            for k in ("x", "y", "w", "h"):
+                box[k] = box[k] / scale
+            box["cx"] = box["x"] + box["w"] / 2
+            box["cy"] = box["y"] + box["h"] / 2
     lines.sort(key=lambda ln: (round(ln["y"]), ln["x"]))
     return lines
 

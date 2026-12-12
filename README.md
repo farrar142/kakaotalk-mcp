@@ -38,7 +38,7 @@ Claude Desktop, Claude Code 등 MCP 클라이언트에서 카카오톡 메시지
 | `kakao_openchat_create` | 그룹 오픈채팅방 만들기 (이름, 소개, 주제, 검색 허용 등) |
 | `kakao_leave_room` | 채팅방 나가기 (`confirm=true` 필요) |
 | `kakao_get_room_link` | 오픈채팅방 공유 URL 가져오기 |
-| `kakao_open_openchat_direct` | 방 참여자의 닉네임으로 1:1 채팅 열기 (방 메시지에서 닉네임을 찾아 프로필 → 「1:1 채팅」). 1:1을 막은 방은 `direct_not_allowed`, 닉네임이 겹치면 `ambiguous_nickname` |
+| `kakao_open_openchat_direct` | 방 참여자의 닉네임으로 1:1 채팅 열기 (방 메시지에서 닉네임을 찾아 프로필 → 「1:1오픈채팅」). 프로필에 그 단추가 없으면(기본 카카오프렌즈 그림 프로필 등) `direct_not_allowed`, 닉네임이 겹치면 `ambiguous_nickname` |
 | `kakao_send_openchat_direct` | 위와 같이 1:1을 열고 첫 메시지까지 전송 |
 
 참여한 오픈채팅방은 일반 채팅방과 같은 창이므로 `kakao_send_message`, `kakao_read_messages` 등을 그대로 사용합니다.

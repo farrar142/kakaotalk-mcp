@@ -90,18 +90,27 @@ class TestGroupSenders:
 
 class TestButtonState:
     def _img(self, luma):
-        img = Image.new("RGB", (300, 200), (255, 255, 255))
+        img = Image.new("RGB", (300, 200), (200, 100, 90))
         img.paste(Image.new("RGB", (40, 14), (luma,) * 3), (100, 150))
         return img
 
-    def test_enabled_when_dark(self):
-        assert direct.button_state([line("1:1 채팅", x=100, y=150, w=40)], self._img(40)) == "enabled"
+    def test_enabled_when_white(self):
+        assert direct.button_state([line("1:1오픈채팅", x=100, y=150, w=40)], self._img(255)) == "enabled"
 
     def test_disabled_when_greyed(self):
-        assert direct.button_state([line("1:1 채팅", x=100, y=150, w=40)], self._img(200)) == "disabled"
+        assert direct.button_state([line("1:1오픈채팅", x=100, y=150, w=40)], self._img(150)) == "disabled"
 
     def test_absent(self):
-        assert direct.button_state([line("차단"), line("신고")], self._img(40)) is None
+        assert direct.button_state([line("차단"), line("신고")], self._img(255)) is None
+
+    def test_ocr_spellings(self):
+        assert direct.find_button([line("1:1으픈재팅")])["text"] == "1:1으픈재팅"
+
+    def test_word_inside_a_merged_line(self):
+        merged = line(":1오픈재팅 프로필 보기", x=70, y=550, w=160)
+        merged["words"] = [line(":1오픈재팅", x=70, y=550, w=50), line("프로필", x=160, y=550, w=30),
+                           line("보기", x=195, y=550, w=20)]
+        assert direct.find_button([merged])["cx"] == 95
 
 
 def _room_patches(shots_lines, popup_lines, popup_alive=True):
@@ -175,18 +184,18 @@ class TestOpenDirect:
         assert "1:1 not allowed in this room" in str(e.value)
 
     def test_profile_of_someone_else_is_not_pressed(self):
-        patches = _room_patches([[line("홍길동")]], [line("김철수"), line("1:1 채팅")])
+        patches = _room_patches([[line("홍길동")]], [line("김철수"), line("1:1오픈채팅")])
         with pytest.raises(direct.DirectChatError) as e:
             _run(lambda: direct.open_direct("방", "홍길동"), patches)
         assert e.value.error_code == "profile_mismatch"
 
     def test_opens_chat_and_returns_its_title(self):
-        patches = _room_patches([[line("홍길동")]], [line("홍길동", y=40), line("1:1 채팅", x=100, y=150, w=40)])
+        patches = _room_patches([[line("홍길동")]], [line("홍길동", y=40), line("1:1오픈채팅", x=100, y=150, w=40)])
         patches.append(patch.object(direct, "_post_click"))
         patches.append(patch.object(direct, "_kakao_windows", return_value=set()))
         patches.append(patch.object(direct, "_wait_new_window", return_value=7))
         patches.append(patch.object(direct.win32gui, "GetWindowText", return_value="홍길동"))
-        patches.append(patch.object(direct.ocr, "line_darkness", return_value=40))
+        patches.append(patch.object(direct, "button_state", return_value="enabled"))
         result, _ = _run(lambda: direct.open_direct("방", "홍길동"), patches)
         assert result == {"success": True, "room_name": "홍길동", "from_room": "방"}
 

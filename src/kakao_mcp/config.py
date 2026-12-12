@@ -127,7 +127,7 @@ DIRECT_AVATAR_MAX_DIFF = 18  # mean gray difference (0-255) under which two pict
 DIRECT_LABEL_MIN_SIMILARITY = 0.75  # jamo similarity of a label reading to the nickname
 DIRECT_NICKNAME_MIN_SIMILARITY = 0.85
 DIRECT_PROFILE_MIN_SIMILARITY = 0.85  # jamo similarity of the profile window's nickname (same length)
-DIRECT_BUTTON_ENABLED_MAX_LUMA = 150  # darker text than this = usable button
+DIRECT_BUTTON_ENABLED_MIN_LUMA = 200  # brightest pixel of the 1:1 label: 255 (white) on every profile seen; no greyed one seen
 DIRECT_MAX_SCROLLS = 8
 DIRECT_SCROLL_NOTCHES = 5
 DIRECT_SCROLL_WAIT_SEC = 0.6
