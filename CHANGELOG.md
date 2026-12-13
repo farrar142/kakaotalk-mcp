@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `kakao_send_mention`이 한/영 상태가 영문이면 한글 이름을 자판 글자로 입력하던 문제(홍길동 → `ghdrlfehd`). 이름을 가상 키 대신 유니코드 문자(`SendInput` `KEYEVENTF_UNICODE`)로 입력한다 — IME 상태와 무관, 영문·숫자·이모지 섞인 이름도 됨
+- `kakao_send_mention`이 멘션이 안 걸려도 성공을 돌려주던 문제. 멘션 목록(방 소유의 제목 없는 252px 창, 줄 높이 52px)의 줄 수를 세어 정확히 1명일 때만 고르고, 0명이면 `mention_not_found`, 2명 이상이면 `ambiguous_mention`(+`candidates`, 목록은 최대 5줄까지 보여 '5'는 5명 이상), 고른 뒤 멘션으로 바뀌지 않으면 `mention_not_selected`로 실패. 실패하면 입력창을 비운다
+- 카톡이 다른 탭(재시작 직후의 친구 탭 등)에 있으면 방 검색이 채팅 목록을 못 찾아 방을 열지 못하던 문제 — 채팅 탭을 먼저 누른다
+- 입력창을 `WM_CLEAR`로 비우면 멘션 목록이 열린 채 남아 다음 입력·Enter를 가로채던 문제 — Ctrl+A, Delete 키 입력으로 비운다
+
 ### Added
 - `kakao_open_openchat_direct(room_name, nickname)` / `kakao_send_openchat_direct(room_name, nickname, text)` — 오픈채팅방 참여자 프로필에서 「1:1오픈채팅」을 눌러 열고(보내기까지). 프로필에 그 단추가 없으면 `error_code: "direct_not_allowed"`, 같은 닉네임의 다른 사람이 여럿이면 `ambiguous_nickname`(`candidates`)
+- 카톡 감시(watchdog): 대화 기록이 도는 동안 주기마다 CrashReporter.exe, 카톡 프로세스 없음·바뀜(pid·시작 시각), 응답 없음(`IsHungAppWindow`)을 확인한다. 문제가 보이면 크래시 보고 창을 닫고, 멈춘 카톡(크래시 보고보다 먼저 시작된 것, 또는 3분 넘게 응답 없음)을 끝내고, 아무도 다시 켜지 않으면 실행하고, 메인 창을 띄운 뒤 기록 중인 방을 하나씩 간격을 두고 다시 열어 창 제목으로 확인한다. 사건은 `kakao_history_status`의 `watchdog_events`(detected_at, reasons, actions, rooms_reopened/rooms_failed, finished_at, success)에 남는다. 복구가 실패하면 2분 뒤 다시 시도
 - 대화 기록 DB (SQLite, `history.db`): `kakao_history_record` / `kakao_history_stop` / `kakao_history_status` / `kakao_history_search`
   - 방별 주기 수집(최소 10초), 기록 대상은 DB에 남아 서버 재시작 후 이어서 수집
   - 날짜·기간·키워드·보낸 사람·최근 N건 검색
@@ -21,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 정해진 대기 대신 클립보드 시퀀스 번호가 바뀌는 순간 읽는다
   - 읽은 뒤 클립보드를 원래대로(글 외 형식 포함) 되돌린다
   - 실패하면 예전의 포그라운드 복사로 넘어간다. `config.BACKGROUND_READ`로 끌 수 있다
+  - 녹화 중 백그라운드 복사가 연달아(6번, 3개 방 이상) 실패하면 서버가 스스로 끝나고(종료 코드 3) 감독 프로세스가 다시 띄운다. 다시 띄우면 복사가 살아났기 때문. 한 시간에 한 번까지만(`self_restart.txt`), 그 사이 실패는 로그만 남긴다. 카톡 감시가 카톡이 죽었거나·없거나·다시 시작됐거나·응답 없음을 보는 동안에는 세지 않는다(카톡 쪽 문제는 감시가 맡는다)
 - OCR 화면 찍기(`ocr.grab_window`)가 `PrintWindow`로 창을 직접 그려 받는다 — 다른 창에 가려져 있어도 찍힘(최소화된 창은 예전처럼 화면 픽셀)
 - 톡게시판 읽기(`kakao_read_board`)가 창을 앞으로 가져오지 않는다 — 클릭·휠을 창에 직접 보내고(`PostMessage`), 메뉴의 '톡게시판'은 고정 위치로, 상세보기 판단은 자식 창으로 한다(OCR 2곳 제거)
 - 방 위에 남은 링크 확인창을 OCR 없이 창 모양(제목 없음·방 소유·약 261x180, 배율 환산)과 '주의' 템플릿으로 알아보고 `WM_CLOSE`(=취소)로 닫는다 — 창을 앞으로 가져오지 않음. `LinkGuard`가 닫는 카톡 대화상자도 `WM_CLOSE`로

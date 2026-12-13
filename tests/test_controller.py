@@ -114,19 +114,46 @@ def test_list_chat_windows(mock_gui):
 PLACEHOLDER = "메시지 입력"
 
 
-def _send_patches(edit_texts, foreground=11111, activate_error=None):
-    """Patch every input/clipboard side effect of send_message_to_room."""
+def _sequence(values):
+    """side_effect returning ``values`` in turn, then the last one forever."""
+    it = iter(values)
+    last = [None]
+
+    def next_value(*_):
+        last[0] = next(it, last[0])
+        return last[0]
+    return next_value
+
+
+def _send_patches(edit_texts, foreground=11111, activate_error=None,
+                  room_reads=("[파라] [오전 10:00] 안녕", "[파라] [오전 10:00] 안녕\n[파라] [오전 10:01] Hello")):
+    """Patch every input/clipboard side effect of send_message_to_room.
+
+    ``room_reads``: what successive background copies of the room return."""
     return [
         patch("kakao_mcp.controller.find_chat_window", return_value=11111),
         patch("kakao_mcp.controller.find_child_window_recursive", return_value=22222),
         patch("kakao_mcp.controller.activate_window", return_value=activate_error),
-        patch("kakao_mcp.controller._edit_text", side_effect=edit_texts),
+        patch("kakao_mcp.controller._edit_text", side_effect=_sequence(edit_texts)),
         patch("kakao_mcp.controller._send_ctrl_key_combo"),
         patch("kakao_mcp.controller._user32", **{"GetForegroundWindow.return_value": foreground}),
         patch("kakao_mcp.controller.win32clipboard"),
         patch("kakao_mcp.controller.win32gui", **{"GetWindowRect.return_value": (0, 0, 100, 100)}),
         patch("kakao_mcp.controller.time.sleep"),
+        patch("kakao_mcp.controller._read_background", side_effect=_sequence(room_reads)),
+        patch("kakao_mcp.controller._press_key"),
+        patch("kakao_mcp.controller.time.monotonic", side_effect=_counter()),
     ]
+
+
+def _counter():
+    """A clock that moves one second per call."""
+    t = [0.0]
+
+    def tick():
+        t[0] += 1.0
+        return t[0]
+    return tick
 
 
 def _run_send(patches):
@@ -140,7 +167,7 @@ def _run_send(patches):
 def test_send_message_success():
     # placeholder -> pasted -> back to placeholder after Enter
     result, mocks = _run_send(_send_patches([PLACEHOLDER, "Hello", PLACEHOLDER]))
-    assert result["success"] is True
+    assert result["success"] is True and result["verified"] is True
     assert "sent" in result["message"].lower()
     mocks[4].assert_called_once_with(0x56)  # Ctrl+V
 
@@ -158,8 +185,35 @@ def test_send_message_paste_not_landed():
 
 
 def test_send_message_not_cleared_after_enter():
-    result, _ = _run_send(_send_patches([PLACEHOLDER, "Hello"] + ["Hello"] * 10))
-    assert result["success"] is False and "not sent" in result["error"]
+    # still there after Enter, gone after the wipe
+    result, mocks = _run_send(_send_patches([PLACEHOLDER, "Hello"] + ["Hello"] * 11 + [PLACEHOLDER]))
+    assert result["success"] is False and result["error_code"] == "send_failed"
+    assert "was removed" in result["error"]
+    mocks[10].assert_called_once_with(0x2E)  # Delete after Ctrl+A
+
+
+def test_send_message_newline_instead_of_send():
+    # Enter added a newline: the box changed but nothing was sent
+    result, _ = _run_send(_send_patches([PLACEHOLDER, "Hello"] + ["Hello\r"] * 11 + [PLACEHOLDER]))
+    assert result["success"] is False and result["error_code"] == "send_failed"
+
+
+def test_send_message_box_emptied_but_not_in_room():
+    result, _ = _run_send(_send_patches([PLACEHOLDER, "Hello", PLACEHOLDER],
+                                        room_reads=["[파라] [오전 10:00] 안녕"]))
+    assert result["success"] is False and result["error_code"] == "not_posted"
+
+
+def test_send_message_room_unreadable():
+    result, _ = _run_send(_send_patches([PLACEHOLDER, "Hello", PLACEHOLDER], room_reads=[""]))
+    assert result["success"] is True and result["verified"] is False and "warning" in result
+
+
+def test_send_message_counts_earlier_copies():
+    # The same text was already in the room: it has to show up once more
+    old = "[파라] [오전 10:00] Hello"
+    result, _ = _run_send(_send_patches([PLACEHOLDER, "Hello", PLACEHOLDER], room_reads=[old]))
+    assert result["error_code"] == "not_posted"
 
 
 @patch("kakao_mcp.controller.find_chat_window")
@@ -699,3 +753,49 @@ class TestLinkConfirmation:
         assert controller.is_link_confirmation(5, owner=self.ROOM)
         self._windows({5: ("", "EVA_Window_Dblclk", self.ROOM, (393, 273))}, scale=1.0)
         assert not controller.is_link_confirmation(5, owner=self.ROOM)
+
+
+# ---------------------------------------------------------------------------
+# search_and_open_room / bring_window_to_front
+# ---------------------------------------------------------------------------
+
+def _run_search(windows_after, room="Room A"):
+    """search_and_open_room with every UI step patched; ``windows_after`` are the
+    chat windows listed after Enter (one list before it: none)."""
+    import contextlib
+    lists = [[]] + [windows_after] * 20
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch("kakao_mcp.controller.win32gui", **{"FindWindow.return_value": 1}))
+        stack.enter_context(patch("kakao_mcp.controller.activate_window", return_value=None))
+        stack.enter_context(patch("kakao_mcp.controller._activate_search_and_get_edit", return_value=2))
+        stack.enter_context(patch("kakao_mcp.controller.win32api"))
+        stack.enter_context(patch("kakao_mcp.controller.time.sleep"))
+        stack.enter_context(patch("kakao_mcp.controller.time.monotonic", side_effect=_counter()))
+        stack.enter_context(patch("kakao_mcp.controller.list_chat_windows", side_effect=lists))
+        post = stack.enter_context(patch("kakao_mcp.controller._post_key"))
+        return controller.search_and_open_room(room), post
+
+
+def test_search_opens_exact_room():
+    result, post = _run_search([{"title": "Room A", "hwnd": 5}])
+    assert result["success"] is True and result["hwnd"] == 5
+    post.assert_called_once_with(2, config.VK_RETURN)  # Enter goes to the search box itself
+
+
+def test_search_other_window_is_not_success():
+    result, _ = _run_search([{"title": "Other room", "hwnd": 6}])
+    assert result["success"] is False and "Other room" in result["error"]
+
+
+def test_search_similar_title_is_not_success():
+    result, _ = _run_search([{"title": "Room A (old)", "hwnd": 7}])
+    assert result["success"] is False
+
+
+@pytest.mark.parametrize("foreground, alt_taps", [(10, 0), (99, 1)])
+def test_bring_to_front_alt_only_when_not_in_front(foreground, alt_taps):
+    with patch("kakao_mcp.controller._user32") as user32:
+        user32.GetForegroundWindow.return_value = foreground
+        controller.bring_window_to_front(10)
+        alt = [c for c in user32.keybd_event.call_args_list if c.args[0] == 0x12]
+        assert len(alt) == 2 * alt_taps

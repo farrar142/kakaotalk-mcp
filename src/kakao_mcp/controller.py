@@ -398,9 +398,12 @@ def bring_window_to_front(hwnd: int):
 
     _user32.ShowWindow(hwnd, SW_RESTORE)
 
-    # Simulate Alt keypress to unlock SetForegroundWindow
-    _user32.keybd_event(VK_MENU, 0, 0, 0)
-    _user32.keybd_event(VK_MENU, 0, config.KEYEVENTF_KEYUP, 0)
+    # Simulate Alt keypress to unlock SetForegroundWindow. Not when the window is
+    # already in front: an Alt tap there puts it in menu mode, and the next Enter
+    # opens its system menu (이동 / 크기 조정 / 닫기) instead of reaching it.
+    if _user32.GetForegroundWindow() != hwnd:
+        _user32.keybd_event(VK_MENU, 0, 0, 0)
+        _user32.keybd_event(VK_MENU, 0, config.KEYEVENTF_KEYUP, 0)
 
     # Use ctypes SetForegroundWindow (returns 0 on fail, no exception)
     _user32.SetForegroundWindow(hwnd)
@@ -539,6 +542,12 @@ def send_message_to_room(room_name: str, text: str) -> Dict:
     if edit_hwnd is None:
         return {"success": False, "error": f"Edit control not found in '{room_name}'"}
 
+    # What the room shows before sending, to confirm afterwards that the message was posted
+    list_hwnd = find_child_window_recursive(hwnd, config.KAKAO_LIST_CONTROL_CLASS)
+    needle = _send_needle(text)
+    shown = _read_background(list_hwnd) if list_hwnd else ""
+    shown_before = shown.count(needle) if shown else None
+
     # Bring window to foreground and focus the edit control
     err = activate_window(hwnd, room_name)
     if err:
@@ -578,13 +587,61 @@ def send_message_to_room(room_name: str, text: str) -> Dict:
     _user32.keybd_event(config.VK_RETURN, 0, 0, 0)
     _user32.keybd_event(config.VK_RETURN, 0, config.KEYEVENTF_KEYUP, 0)
 
-    # Sending clears the box back to its placeholder; if the pasted text is still
-    # there, Enter didn't go through (e.g. a modal dialog was in the way)
+    # Sending empties the box back to its placeholder. Any other text (the pasted
+    # text, or it plus a newline) means Enter didn't send; don't leave it there for
+    # a later Enter to post.
     for _ in range(10):
         time.sleep(0.1)
-        if _edit_text(edit_hwnd) != pasted:
-            return {"success": True, "message": f"Message sent to '{room_name}'"}
-    return {"success": False, "error": f"Message is still in the input box of '{room_name}' (not sent)"}
+        if _edit_text(edit_hwnd) in ("", config.EDIT_PLACEHOLDER):
+            break
+    else:
+        cleared = _clear_input(hwnd, edit_hwnd)
+        return {"success": False, "error_code": "send_failed",
+                "error": f"The message was not sent: it stayed in the input box of '{room_name}' "
+                         + ("and was removed from it" if cleared else "and could NOT be removed from it")}
+
+    # The box emptied; the message must also show up in the room
+    if shown_before is None or not _wait_shown(list_hwnd, needle, shown_before):
+        unverified = shown_before is None or _read_background(list_hwnd) == ""
+        if unverified:
+            return {"success": True, "verified": False,
+                    "message": f"Message sent to '{room_name}'",
+                    "warning": "The input box emptied, but the room could not be read to confirm the message was posted"}
+        _log(f"send: input box of {room_name!r} emptied but the message is not in the room")
+        return {"success": False, "error_code": "not_posted",
+                "error": f"The input box of '{room_name}' emptied, but the message did not appear in the room"}
+    return {"success": True, "verified": True, "message": f"Message sent to '{room_name}'"}
+
+
+def _send_needle(text: str) -> str:
+    """The part of a message to look for in a copy of the room: its first non-empty
+    line (a long message is shown, and copied, shortened)."""
+    line = next((s.strip() for s in text.splitlines() if s.strip()), text.strip())
+    return line[:100]
+
+
+def _wait_shown(list_hwnd: int, needle: str, before: int) -> bool:
+    """Whether ``needle`` shows up in the room more often than ``before`` times."""
+    deadline = time.monotonic() + config.SEND_VERIFY_TIMEOUT_SEC
+    while True:
+        if _read_background(list_hwnd).count(needle) > before:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
+def _clear_input(hwnd: int, edit_hwnd: int) -> bool:
+    """Empty a room's input box; True when it is empty afterwards."""
+    if _user32.GetForegroundWindow() == hwnd:
+        _send_ctrl_key_combo(config.VK_A)
+        time.sleep(0.05)
+        _press_key(0x2E)  # VK_DELETE
+        time.sleep(0.3)
+    if _edit_text(edit_hwnd) not in ("", config.EDIT_PLACEHOLDER):
+        _user32.SendMessageW(edit_hwnd, 0x000C, 0, "")  # WM_SETTEXT
+        time.sleep(0.2)
+    return _edit_text(edit_hwnd) in ("", config.EDIT_PLACEHOLDER)
 
 
 # ---------------------------------------------------------------------------
@@ -628,9 +685,7 @@ def send_bulk_messages(room_names: List[str], message: str, interval_sec: float 
                     "detail": open_result["error"],
                 })
                 continue
-            # Extract actual room name from open result message
-            actual_room_name = open_result.get("message", "").split("'")[1] if "'" in open_result.get("message", "") else room_name
-            hwnd = open_result.get("hwnd")
+            hwnd = open_result.get("hwnd")  # opened under exactly room_name
 
         # Send message
         send_result = send_message_to_room(actual_room_name, message)
@@ -898,6 +953,7 @@ def _background_copy(list_hwnd: int, timeout_sec: float) -> str:
     tid = win32process.GetWindowThreadProcessId(list_hwnd)[0]
     me = win32api.GetCurrentThreadId()
     if not _user32.AttachThreadInput(me, tid, True):
+        _log(f"Background copy: AttachThreadInput failed (error {ctypes.GetLastError()})")
         return ""
     try:
         original = (ctypes.c_ubyte * 256)()
@@ -915,6 +971,8 @@ def _background_copy(list_hwnd: int, timeout_sec: float) -> str:
                     if text:
                         return text
                 time.sleep(0.02)
+            _log(f"Background copy: clipboard {'changed but empty' if _user32.GetClipboardSequenceNumber() != seq else 'unchanged'} "
+                 f"after {timeout_sec}s (owner {_user32.GetClipboardOwner():#x}, open by {_user32.GetOpenClipboardWindow():#x})")
         finally:
             _user32.SetKeyboardState(original)
     finally:
@@ -1091,6 +1149,16 @@ def _activate_search_and_get_edit(main_hwnd: int) -> Optional[int]:
     _log(f"ChatRoomListView hwnd: {chat_list_view}")
     if chat_list_view is None:
         return None
+    if not win32gui.IsWindowVisible(chat_list_view):
+        # Another tab is showing (KakaoTalk starts on 친구): Ctrl+F would search that tab
+        from . import screen
+        left, top, _, _ = win32gui.GetWindowRect(main_hwnd)
+        x, y = (screen.px(main_hwnd, v) for v in config.MAIN_CHAT_TAB_POS)
+        _user32.SetCursorPos(int(left + x), int(top + y))
+        _user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
+        _user32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
+        time.sleep(config.CHAT_TAB_WAIT_SEC)
+        _log(f"Clicked the chat tab; ChatRoomListView visible: {win32gui.IsWindowVisible(chat_list_view)}")
 
     # Press Ctrl+F to activate search
     _send_ctrl_key_combo(0x46)  # 0x46 = 'F'
@@ -1146,38 +1214,32 @@ def search_and_open_room(room_name: str) -> Dict:
     _log(f"Typed '{room_name}' into Edit via WM_CHAR")
     time.sleep(config.SEARCH_RESULTS_WAIT_SEC)  # Wait for search results to populate
 
-    # Press Enter to open the first search result (already selected by default)
+    # Press Enter to open the first search result (already selected by default).
+    # Posted to the search box itself: keyboard focus isn't always in it after Ctrl+F
+    # (since the 2026-12-05 restart it stayed on an EVA_ChildWindow, where Enter does nothing).
     _log("Pressing Enter to open first search result")
-    _user32.keybd_event(config.VK_RETURN, 0, 0, 0)
-    _user32.keybd_event(config.VK_RETURN, 0, config.KEYEVENTF_KEYUP, 0)
-    time.sleep(config.SEARCH_OPEN_WAIT_SEC)
+    before = {w["hwnd"] for w in list_chat_windows()}
+    _post_key(edit_hwnd, config.VK_RETURN)
 
     # Do NOT press Escape here — it would close the newly opened chat window
 
-    # Look for opened chat windows
-    all_windows = list_chat_windows()
+    # Only the requested room counts: another window (already open, or a different
+    # search result) must never be taken for it
+    deadline = time.monotonic() + config.SEARCH_OPEN_TIMEOUT_SEC
+    while True:
+        time.sleep(config.SEARCH_OPEN_WAIT_SEC)
+        all_windows = list_chat_windows()
+        for w in all_windows:
+            if w["title"] == room_name:
+                return {"success": True, "message": f"Opened chat room '{room_name}'", "hwnd": w["hwnd"]}
+        if time.monotonic() >= deadline:
+            break
     _log(f"Open windows after search: {[w['title'] for w in all_windows]}")
-    for w in all_windows:
-        if w["title"] == room_name:
-            return {"success": True, "message": f"Opened chat room '{room_name}'", "hwnd": w["hwnd"]}
-    for w in all_windows:
-        if room_name in w["title"]:
-            return {
-                "success": True,
-                "message": f"Opened chat room '{w['title']}' (searched: '{room_name}')",
-                "hwnd": w["hwnd"],
-            }
-    if all_windows:
-        return {
-            "success": True,
-            "message": f"Opened a chat window (title: '{all_windows[0]['title']}')",
-            "hwnd": all_windows[0]["hwnd"],
-        }
-
+    new = [w["title"] for w in all_windows if w["hwnd"] not in before]
     return {
         "success": False,
-        "error": f"Chat room '{room_name}' not found after search. "
-                 "The exact room name may differ from search results.",
+        "error": f"Chat room '{room_name}' did not open after search"
+                 + (f" (opened instead: {new}; the exact room title may differ)" if new else ""),
     }
 
 
@@ -1306,102 +1368,95 @@ def download_recent_images(
 
 
 # ---------------------------------------------------------------------------
-# Korean 2벌식 keyboard mapping (for @mention input)
-# ---------------------------------------------------------------------------
-
-# Map jamo → (VK code, needs_shift)
-_KOREAN_KEY_MAP = {
-    # Consonants (초성/종성)
-    'ㅂ': (0x51, False), 'ㅈ': (0x57, False), 'ㄷ': (0x45, False),
-    'ㄱ': (0x52, False), 'ㅅ': (0x54, False), 'ㅛ': (0x59, False),
-    'ㅕ': (0x55, False), 'ㅑ': (0x49, False), 'ㅐ': (0x4F, False),
-    'ㅔ': (0x50, False), 'ㅁ': (0x41, False), 'ㄴ': (0x53, False),
-    'ㅇ': (0x44, False), 'ㄹ': (0x46, False), 'ㅎ': (0x47, False),
-    'ㅗ': (0x48, False), 'ㅓ': (0x4A, False), 'ㅏ': (0x4B, False),
-    'ㅣ': (0x4C, False), 'ㅋ': (0x5A, False), 'ㅌ': (0x58, False),
-    'ㅊ': (0x43, False), 'ㅍ': (0x56, False), 'ㅠ': (0x42, False),
-    'ㅜ': (0x4E, False), 'ㅡ': (0x4D, False),
-    # Shift consonants (쌍자음)
-    'ㅆ': (0x54, True), 'ㄲ': (0x52, True), 'ㄸ': (0x45, True),
-    'ㅃ': (0x51, True), 'ㅉ': (0x57, True),
-    # Shift vowels
-    'ㅒ': (0x4F, True), 'ㅖ': (0x50, True),
-}
-
-_INITIALS = list('ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ')
-_MEDIALS = list('ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ')
-_FINALS = [''] + list('ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ')
-
-_COMPOUND_MEDIALS = {
-    'ㅘ': ['ㅗ', 'ㅏ'], 'ㅙ': ['ㅗ', 'ㅐ'], 'ㅚ': ['ㅗ', 'ㅣ'],
-    'ㅝ': ['ㅜ', 'ㅓ'], 'ㅞ': ['ㅜ', 'ㅔ'], 'ㅟ': ['ㅜ', 'ㅣ'],
-    'ㅢ': ['ㅡ', 'ㅣ'],
-}
-
-_COMPOUND_FINALS = {
-    'ㄳ': ['ㄱ', 'ㅅ'], 'ㄵ': ['ㄴ', 'ㅈ'], 'ㄶ': ['ㄴ', 'ㅎ'],
-    'ㄺ': ['ㄹ', 'ㄱ'], 'ㄻ': ['ㄹ', 'ㅁ'], 'ㄼ': ['ㄹ', 'ㅂ'],
-    'ㄽ': ['ㄹ', 'ㅅ'], 'ㄾ': ['ㄹ', 'ㅌ'], 'ㄿ': ['ㄹ', 'ㅍ'],
-    'ㅀ': ['ㄹ', 'ㅎ'], 'ㅄ': ['ㅂ', 'ㅅ'],
-}
-
-
-def _decompose_korean(text: str) -> List[tuple]:
-    """Decompose Korean text into a sequence of (VK_code, shift) keypresses.
-
-    Handles Hangul syllables (decomposed into jamo via 2벌식 mapping),
-    spaces, and skips non-Hangul characters.
-    """
-    keys: List[tuple] = []
-    for ch in text:
-        if ch == ' ':
-            keys.append((0x20, False))  # VK_SPACE
-            continue
-
-        code = ord(ch) - 0xAC00
-        if code < 0 or code > 11171:
-            # Non-Hangul character — skip
-            continue
-
-        initial = code // (21 * 28)
-        medial = (code % (21 * 28)) // 28
-        final = code % 28
-
-        # Initial consonant
-        ini = _INITIALS[initial]
-        if ini in _KOREAN_KEY_MAP:
-            keys.append(_KOREAN_KEY_MAP[ini])
-
-        # Medial vowel (may be compound)
-        med = _MEDIALS[medial]
-        if med in _COMPOUND_MEDIALS:
-            for m in _COMPOUND_MEDIALS[med]:
-                keys.append(_KOREAN_KEY_MAP[m])
-        elif med in _KOREAN_KEY_MAP:
-            keys.append(_KOREAN_KEY_MAP[med])
-
-        # Final consonant (may be compound or empty)
-        if final > 0:
-            fin = _FINALS[final]
-            if fin in _COMPOUND_FINALS:
-                for f in _COMPOUND_FINALS[fin]:
-                    keys.append(_KOREAN_KEY_MAP[f])
-            elif fin in _KOREAN_KEY_MAP:
-                keys.append(_KOREAN_KEY_MAP[fin])
-
-    return keys
-
-
-# ---------------------------------------------------------------------------
 # Mention message sending
 # ---------------------------------------------------------------------------
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong),
+                ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _INPUT(ctypes.Structure):
+    class _U(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+    _anonymous_ = ("u",)
+    _fields_ = [("type", ctypes.c_ulong), ("u", _U)]
+
+
+def _type_unicode(text: str):
+    """Type ``text`` as Unicode characters (SendInput KEYEVENTF_UNICODE) into the focused window.
+
+    Unlike virtual keys these don't depend on the IME's 한/영 state, so Hangul, Latin,
+    digits and emoji (sent as surrogate pairs) come out as written. KakaoTalk treats
+    them as typing, so '@' opens the mention list and the name filters it.
+    """
+    KEYEVENTF_UNICODE = 0x0004
+    data = text.encode("utf-16-le")
+    for i in range(0, len(data), 2):
+        unit = int.from_bytes(data[i:i + 2], "little")
+        for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | config.KEYEVENTF_KEYUP):
+            inp = _INPUT(type=1)  # INPUT_KEYBOARD
+            inp.ki = _KEYBDINPUT(0, unit, flags, 0, 0)
+            _user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+        time.sleep(config.MENTION_CHAR_INTERVAL_SEC)
+
+
+def _wipe_input():
+    """Empty the focused input with Ctrl+A, Delete. Typed keys, not WM_CLEAR: KakaoTalk
+    then also closes the mention list, which WM_CLEAR leaves open and stale (later
+    typing goes to it, and Enter picks from it)."""
+    _send_ctrl_key_combo(config.VK_A)
+    time.sleep(0.05)
+    _press_key(0x2E)  # VK_DELETE
+    time.sleep(0.3)
+
+
+def _mention_popup(room: int) -> Optional[int]:
+    """The room's visible mention list: an untitled EVA_Window_Dblclk owned by the room,
+    252 px wide at 100% scale."""
+    found = []
+
+    def _cb(hwnd, _):
+        if (win32gui.IsWindowVisible(hwnd) and win32gui.GetClassName(hwnd) == config.KAKAO_CHAT_WINDOW_CLASS
+                and not win32gui.GetWindowText(hwnd) and win32gui.GetWindow(hwnd, win32con.GW_OWNER) == room):
+            l, _t, r, _b = win32gui.GetWindowRect(hwnd)
+            scale = (_user32.GetDpiForWindow(hwnd) or 96) / 96
+            if abs((r - l) / scale - config.MENTION_POPUP_WIDTH) <= config.MENTION_POPUP_SIZE_TOLERANCE:
+                found.append(hwnd)
+        return True
+    win32gui.EnumWindows(_cb, None)
+    return found[0] if found else None
+
+
+def _mention_candidates(room: int) -> int:
+    """Rows in the room's mention list once it settles (0 when no name matches: the
+    list isn't shown). Rows are 52 px high, plus 5 px of border."""
+    count, prev, stable_since = 0, None, time.time()
+    end = time.time() + config.MENTION_LIST_WAIT_SEC
+    while time.time() < end:
+        popup = _mention_popup(room)
+        if popup is None:
+            count = 0
+        else:
+            _l, t, _r, b = win32gui.GetWindowRect(popup)
+            scale = (_user32.GetDpiForWindow(popup) or 96) / 96
+            count = max(1, round(((b - t) / scale - config.MENTION_POPUP_BORDER) / config.MENTION_ROW_HEIGHT))
+        if count != prev:
+            prev, stable_since = count, time.time()
+        elif time.time() - stable_since >= config.MENTION_LIST_SETTLE_SEC:
+            break
+        time.sleep(0.05)
+    return count
+
 
 def send_mention_message(room_name: str, mention_name: str, message: str) -> Dict:
     """Send a message with @mention to a KakaoTalk chat room.
 
-    Uses keybd_event to type '@' (Shift+2) which activates the mention popup,
-    then types the name using Korean 2벌식 keyboard simulation, selects the
-    mention with Enter, and pastes the message text via clipboard.
+    Types '@' and the name as Unicode characters, which opens KakaoTalk's mention list
+    filtered to matching members. Only when exactly one member is listed is it picked
+    (Enter); none or several, or a pick that didn't turn into a mention, empty the
+    input and return an error (error_code mention_not_found / ambiguous_mention /
+    mention_not_selected). The message is then pasted and sent.
 
     NOTE: This briefly brings the chat window to the foreground.
 
@@ -1411,7 +1466,7 @@ def send_mention_message(room_name: str, mention_name: str, message: str) -> Dic
         message: Text message to send after the mention.
 
     Returns:
-        Dict with success (bool) and message or error.
+        Dict with success (bool) and message, or error and error_code.
     """
     hwnd = find_chat_window(room_name)
     if hwnd is None:
@@ -1421,43 +1476,49 @@ def send_mention_message(room_name: str, mention_name: str, message: str) -> Dic
     if edit_hwnd is None:
         return {"success": False, "error": f"Edit control not found in '{room_name}'"}
 
-    # Clear the edit control
-    EM_SETSEL = 0x00B1
-    WM_CLEAR = 0x0303
-    win32api.SendMessage(edit_hwnd, EM_SETSEL, 0, -1)
-    win32api.SendMessage(edit_hwnd, WM_CLEAR, 0, 0)
-
-    # Bring window to foreground and click on edit control for focus
     err = activate_window(hwnd, room_name)
     if err:
         return {"success": False, "error": err}
     time.sleep(config.MENTION_FOCUS_WAIT_SEC)
-    try:
-        rect = win32gui.GetWindowRect(edit_hwnd)
-        cx = (rect[0] + rect[2]) // 2
-        cy = (rect[1] + rect[3]) // 2
-        _user32.SetCursorPos(cx, cy)
-        _user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
-        _user32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
-        time.sleep(config.MENTION_CLICK_WAIT_SEC)
-    except Exception:
-        pass
+    rect = win32gui.GetWindowRect(edit_hwnd)
+    _user32.SetCursorPos((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2)
+    _user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
+    _user32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
+    time.sleep(config.MENTION_CLICK_WAIT_SEC)
 
-    # Type '@' using Shift+2 (keybd_event required to activate mention popup)
-    _press_key(0x32, shift=True)
-    time.sleep(config.MENTION_AT_WAIT_SEC)
+    def lost_focus() -> bool:
+        return _user32.GetForegroundWindow() != hwnd
 
-    # Type mention name using Korean 2벌식 keyboard simulation
-    keys = _decompose_korean(mention_name)
-    for vk, shift in keys:
-        _press_key(vk, shift=shift)
-    time.sleep(config.MENTION_NAME_WAIT_SEC)
+    def fail(error: str, code: str, **extra) -> Dict:
+        if not lost_focus():
+            _wipe_input()
+        return {"success": False, "error": error, "error_code": code, **extra}
 
-    # Press Enter to select the mention from the popup
+    if lost_focus():
+        return {"success": False, "error": FOREGROUND_ERROR.format(name=room_name)}
+    _wipe_input()
+    typed = "@" + mention_name
+    _type_unicode(typed)
+    if lost_focus():
+        return fail(FOREGROUND_ERROR.format(name=room_name), "foreground_failed")
+    if _edit_text(edit_hwnd) != typed:
+        return fail(f"Typing the name did not reach the input box of '{room_name}'", "typing_failed")
+
+    candidates = _mention_candidates(hwnd)
+    if candidates == 0:
+        return fail(f"No member named '{mention_name}' in the mention list of '{room_name}'",
+                    "mention_not_found", candidates=0)
+    if candidates > 1:
+        return fail(f"{candidates} members match '{mention_name}' in '{room_name}'; nothing was sent",
+                    "ambiguous_mention", candidates=candidates)
+
     _press_key(config.VK_RETURN)
     time.sleep(config.MENTION_SELECT_WAIT_SEC)
+    # A picked member becomes a mention object: the typed "@name" is gone from the text
+    if lost_focus() or _mention_popup(hwnd) is not None or typed in _edit_text(edit_hwnd):
+        return fail(f"The mention of '{mention_name}' was not picked", "mention_not_selected")
 
-    # Paste message text via clipboard (space prefix to separate from mention)
+    before = _edit_text(edit_hwnd)
     win32clipboard.OpenClipboard()
     win32clipboard.EmptyClipboard()
     win32clipboard.SetClipboardText(' ' + message, win32clipboard.CF_UNICODETEXT)
@@ -1465,15 +1526,19 @@ def send_mention_message(room_name: str, mention_name: str, message: str) -> Dic
     time.sleep(config.CLIPBOARD_PASTE_WAIT_SEC)
     _send_ctrl_key_combo(0x56)  # Ctrl+V
     time.sleep(config.MENTION_PASTE_WAIT_SEC)
+    pasted = _edit_text(edit_hwnd)
+    if pasted == before or lost_focus():
+        return fail(f"Paste did not reach the input box of '{room_name}'", "paste_failed")
 
-    # Press Enter to send the message
     _press_key(config.VK_RETURN)
-    time.sleep(config.MENTION_SEND_WAIT_SEC)
-
-    return {
-        "success": True,
-        "message": f"Mention message sent to @{mention_name} in '{room_name}'",
-    }
+    for _ in range(10):
+        time.sleep(0.1)
+        if _edit_text(edit_hwnd) in ("", config.EDIT_PLACEHOLDER):
+            return {
+                "success": True,
+                "message": f"Mention message sent to @{mention_name} in '{room_name}'",
+            }
+    return fail(f"Message is still in the input box of '{room_name}' (not sent)", "send_failed")
 
 
 # ---------------------------------------------------------------------------

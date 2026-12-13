@@ -13,6 +13,7 @@ from kakao_mcp import openchat
 from kakao_mcp import direct
 from kakao_mcp import board
 from kakao_mcp import history
+from kakao_mcp import watchdog
 from kakao_mcp.auth.scopes import MANAGE, READ, SEND, guard
 from kakao_mcp.controller import ui_exclusive
 
@@ -98,9 +99,8 @@ def kakao_send_message(room_name: str, message: str) -> Dict:
         if not message.strip():
             return {"error": "Message cannot be empty"}
         result = controller.send_message_to_room(room_name, message)
-        if result["success"]:
-            return {"message": result["message"]}
-        return {"error": result["error"]}
+        # message (+ verified, warning) on success; error (+ error_code) on failure
+        return {k: v for k, v in result.items() if k != "success"}
     except Exception as e:
         return {"error": f"Failed to send message: {e}"}
 
@@ -406,11 +406,15 @@ def kakao_history_stop(room_names: Optional[list[str]] = None) -> Dict:
 @guard(READ)
 def kakao_history_status() -> Dict:
     """Show recorded rooms (interval, last capture, errors) and stored message counts per room.
-    link_events lists windows the server closed because a link was opened by accident."""
+    link_events lists windows the server closed because a link was opened by accident.
+    watchdog_events lists KakaoTalk crashes, restarts and hangs the recorder noticed
+    (detected_at, reasons, actions, rooms_reopened/rooms_failed, finished_at, success);
+    nothing is recorded between detected_at and finished_at."""
     try:
         return {
             "recorder_running": history.recorder.is_running,
             "link_events": list(controller.LINK_EVENTS),
+            "watchdog_events": list(watchdog.EVENTS),
             "recorded_rooms": history.store.recorded(),
             "stored": history.store.room_stats(),
             "db_path": str(history.store.path),
