@@ -13,6 +13,7 @@ from typing import Dict, Iterable, List, Optional
 
 from . import controller, parser
 from .auth.config import DATA_DIR
+from .watchdog import watchdog
 
 DB_PATH = DATA_DIR / "history.db"
 MIN_INTERVAL_SEC = 10.0
@@ -260,6 +261,10 @@ class HistoryRecorder:
     def _loop(self):
         controller._log("History recorder started")
         while not self._stop.wait(TICK_SEC):
+            try:
+                watchdog.check([r["room"] for r in self._store.recorded()])
+            except Exception as e:
+                controller._log(f"Watchdog: {type(e).__name__}: {e}")
             for r in self._store.recorded():
                 due = self._due.setdefault(r["room"], time.time())
                 if time.time() < due or self._stop.is_set():

@@ -78,6 +78,19 @@ SEARCH_CHAR_INTERVAL_SEC = 0.02  # Per-character typing delay
 SEARCH_RESULTS_WAIT_SEC = 0.8  # Was 1.5 — wait for search results
 SEARCH_OPEN_WAIT_SEC = 0.5  # Was 1.0 — after Enter to open room
 SEARCH_OPEN_TIMEOUT_SEC = 3.0  # for the room window to appear after Enter
+CHAT_TAB_WAIT_SEC = 0.8  # after clicking the main window's chat tab
+
+# Watchdog (history recorder): KakaoTalk crashes, restarts and hangs
+KAKAO_EXE_PATH = r"C:\Program Files\Kakao\KakaoTalk\KakaoTalk.exe"
+KAKAO_CRASH_REPORTER_EXE = "CrashReporter.exe"  # KakaoTalk's own, next to KakaoTalk.exe
+WATCHDOG_HUNG_KILL_SEC = 180.0  # hung this long without a crash report: end KakaoTalk
+WATCHDOG_REPORTER_CLOSE_SEC = 5.0  # for the crash report window to close before ending it
+WATCHDOG_EXIT_WAIT_SEC = 10.0  # for KakaoTalk to exit after TerminateProcess
+WATCHDOG_AUTO_RESTART_WAIT_SEC = 15.0  # for Windows to restart a crashed KakaoTalk by itself
+WATCHDOG_MAIN_WINDOW_WAIT_SEC = 90.0  # for the main window after a (re)start
+WATCHDOG_START_SETTLE_SEC = 15.0  # then for login and the chat list to load
+WATCHDOG_ROOM_OPEN_INTERVAL_SEC = 4.0  # between reopening rooms, one at a time
+WATCHDOG_RETRY_SEC = 120.0  # after a failed recovery, before trying again
 
 # Image sending
 SUPPORTED_IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp'}
@@ -91,8 +104,14 @@ IMAGE_AFTER_CONFIRM_WAIT_SEC = 0.3  # Was 0.5 — after Enter on dialog
 # Mention timing
 MENTION_FOCUS_WAIT_SEC = 0.2  # Was 0.3 — after bring to front
 MENTION_CLICK_WAIT_SEC = 0.15  # Was 0.2 — after clicking edit
-MENTION_AT_WAIT_SEC = 0.5  # Was 0.8 — after typing @
-MENTION_NAME_WAIT_SEC = 0.6  # Was 1.0 — after typing name
+MENTION_CHAR_INTERVAL_SEC = 0.03  # between typed characters of "@name"
+MENTION_LIST_WAIT_SEC = 2.0  # for the mention list to show and settle after the name
+MENTION_LIST_SETTLE_SEC = 0.4  # its row count unchanged this long
+# Mention list: untitled EVA_Window_Dblclk owned by the room, 100% scale (KakaoTalk PC 26.9)
+MENTION_POPUP_WIDTH = 252
+MENTION_POPUP_SIZE_TOLERANCE = 4
+MENTION_ROW_HEIGHT = 52  # 1 row = 57 px high, 2 rows = 109
+MENTION_POPUP_BORDER = 5
 MENTION_SELECT_WAIT_SEC = 0.3  # Was 0.5 — after Enter to select
 MENTION_PASTE_WAIT_SEC = 0.2  # Was 0.3 — after Ctrl+V
 MENTION_SEND_WAIT_SEC = 0.3  # Was 0.5 — after final Enter
