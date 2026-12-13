@@ -79,3 +79,19 @@ def test_failed_recovery_waits_before_retrying(env):
 def test_age_from_filetime():
     now_ticks = int(watchdog.time.time() * 1e7) + 116444736000000000
     assert abs(watchdog._age_sec(now_ticks - 30 * 10**7) - 30) < 1
+
+
+def test_trouble_flag(env):
+    w = watchdog.Watchdog()
+    w.check(["a"])
+    assert not w.trouble
+    env["hung"] = True
+    w.check(["a"])  # a short hang is waited out, but it is still trouble
+    assert w.trouble and env["recovered"] == []
+    env["hung"] = False
+    env["procs"][KAKAO] = []
+    w.check(["a"])
+    assert w.trouble
+    env["procs"][KAKAO] = [(100, 1000, "k")]
+    w.check(["a"])
+    assert not w.trouble

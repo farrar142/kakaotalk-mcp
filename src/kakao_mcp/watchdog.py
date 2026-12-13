@@ -120,6 +120,7 @@ class Watchdog:
         self._seen: Optional[Tuple[int, int]] = None  # (pid, start) of the KakaoTalk last seen healthy
         self._hung_since: Optional[float] = None
         self._retry_after = 0.0
+        self.trouble = False  # the last check saw KakaoTalk crashed, missing, restarted or hung
 
     def check(self, rooms: List[str]) -> Optional[Dict]:
         """Recover KakaoTalk when something is wrong. Returns the event, or None."""
@@ -138,6 +139,7 @@ class Watchdog:
         stuck = hung and (bool(reporters) or time.time() - self._hung_since >= config.WATCHDOG_HUNG_KILL_SEC)
         if stuck:
             reasons.append("KakaoTalk is not responding")
+        self.trouble = bool(reasons) or hung
         if not reasons:
             if kakao and not hung:
                 self._seen = (kakao[0][0], kakao[0][1])
