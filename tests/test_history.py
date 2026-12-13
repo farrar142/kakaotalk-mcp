@@ -138,3 +138,104 @@ class TestCaptureTiming:
         monkeypatch.setattr(history.controller, "search_and_open_room", lambda room: {"success": False})
         r = history.capture("x")
         assert not r["success"] and "could not be opened" in r["error"] and len(logs) == 1
+
+
+class TestCaptureBackgroundFlag:
+    def _capture(self, monkeypatch, tmp_path, read):
+        monkeypatch.setattr(history, "store", _store(tmp_path))
+        monkeypatch.setattr(history.controller, "_log", lambda m: None)
+        monkeypatch.setattr(history.controller, "find_chat_window", lambda room: object())
+        monkeypatch.setattr(history.controller, "read_chat_messages", lambda room: read)
+        return history.capture("a")
+
+    def test_background_copy(self, monkeypatch, tmp_path):
+        r = self._capture(monkeypatch, tmp_path, {"success": True, "raw_text": CRLF_SAMPLE, "background": True})
+        assert r["success"] and r["background"] is True
+
+    def test_foreground_fallback(self, monkeypatch, tmp_path):
+        r = self._capture(monkeypatch, tmp_path, {"success": True, "raw_text": CRLF_SAMPLE})
+        assert r["success"] and r["background"] is False
+
+    def test_failed_read_counts_as_failed_copy(self, monkeypatch, tmp_path):
+        r = self._capture(monkeypatch, tmp_path, {"success": False, "error": "x", "raw_text": ""})
+        assert not r["success"] and r["background"] is False
+
+    def test_unopenable_room_has_no_flag(self, monkeypatch):
+        monkeypatch.setattr(history.controller, "_log", lambda m: None)
+        monkeypatch.setattr(history.controller, "find_chat_window", lambda room: None)
+        monkeypatch.setattr(history.controller, "search_and_open_room", lambda room: {"success": False})
+        assert "background" not in history.capture("x")
+
+
+class TestCopyHealth:
+    def _health(self, tmp_path, monkeypatch, now=100000.0):
+        exits, logs = [], []
+        monkeypatch.setattr(history.controller, "_log", logs.append)
+        clock = {"t": now}
+        h = history.CopyHealth(marker=tmp_path / "self_restart.txt", exit_fn=exits.append, now=lambda: clock["t"])
+        return h, exits, logs, clock
+
+    def _fail(self, h, rooms, times):
+        for i in range(times):
+            h.record(rooms[i % len(rooms)], False)
+
+    def test_restarts_after_failures_in_several_rooms(self, tmp_path, monkeypatch):
+        h, exits, logs, _ = self._health(tmp_path, monkeypatch)
+        self._fail(h, ["a", "b", "c"], history.SELF_RESTART_FAILS - 1)
+        assert exits == []
+        h.record("a", False)
+        assert exits == [history.SELF_RESTART_EXIT_CODE]
+        assert (tmp_path / "self_restart.txt").read_text(encoding="utf-8").strip() == "100000"
+
+    def test_one_room_failing_is_not_enough(self, tmp_path, monkeypatch):
+        h, exits, _, _ = self._health(tmp_path, monkeypatch)
+        self._fail(h, ["a"], history.SELF_RESTART_FAILS * 3)
+        assert exits == []
+
+    def test_a_background_success_resets(self, tmp_path, monkeypatch):
+        h, exits, _, _ = self._health(tmp_path, monkeypatch)
+        self._fail(h, ["a", "b", "c"], history.SELF_RESTART_FAILS - 1)
+        h.record("b", True)
+        self._fail(h, ["a", "b", "c"], history.SELF_RESTART_FAILS - 1)
+        assert exits == []
+
+    def test_no_copy_tried_is_ignored(self, tmp_path, monkeypatch):
+        h, exits, _, _ = self._health(tmp_path, monkeypatch)
+        self._fail(h, ["a", "b", "c"], history.SELF_RESTART_FAILS - 1)
+        h.record("d", None)
+        h.record("a", False)
+        assert exits == [history.SELF_RESTART_EXIT_CODE]
+
+    def test_no_second_restart_within_the_gap(self, tmp_path, monkeypatch):
+        h, exits, logs, clock = self._health(tmp_path, monkeypatch)
+        (tmp_path / "self_restart.txt").write_text(f"{clock['t'] - 60:.0f}\n", encoding="utf-8")
+        self._fail(h, ["a", "b", "c"], history.SELF_RESTART_FAILS * 2)
+        assert exits == []
+        assert sum("not restarting" in m for m in logs) == 1
+        clock["t"] += history.SELF_RESTART_MIN_GAP_SEC
+        h.record("a", False)
+        assert exits == [history.SELF_RESTART_EXIT_CODE]
+
+    def test_unreadable_marker_allows_restart(self, tmp_path, monkeypatch):
+        h, exits, _, _ = self._health(tmp_path, monkeypatch)
+        (tmp_path / "self_restart.txt").write_text("garbage", encoding="utf-8")
+        self._fail(h, ["a", "b", "c"], history.SELF_RESTART_FAILS)
+        assert exits == [history.SELF_RESTART_EXIT_CODE]
+
+    def test_recorder_reports_each_capture(self, tmp_path, monkeypatch):
+        seen = []
+
+        class Health:
+            def record(self, room, background):
+                seen.append((room, background))
+                rec._stop.set()
+
+        st = _store(tmp_path)
+        st.set_recorded("a", 10)
+        rec = history.HistoryRecorder(st, health=Health())
+        monkeypatch.setattr(history, "TICK_SEC", 0.01)
+        monkeypatch.setattr(history.controller, "_log", lambda m: None)
+        monkeypatch.setattr(history, "capture", lambda room: {"success": True, "new": 0, "background": False})
+        rec._loop()
+        assert seen == [("a", False)]
+

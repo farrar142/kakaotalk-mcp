@@ -6,6 +6,7 @@ identified by (room, date, time, sender, text, occ), where ``occ`` numbers
 identical messages sent by the same person in the same minute. Messages above
 the first date separator of a copy have no known date and are not stored.
 """
+import os
 import sqlite3
 import threading
 import time
@@ -17,6 +18,15 @@ from .auth.config import DATA_DIR
 DB_PATH = DATA_DIR / "history.db"
 MIN_INTERVAL_SEC = 10.0
 TICK_SEC = 1.0  # due checks; keep well under MIN_INTERVAL_SEC so a 10s room isn't captured every 15s
+
+# Background copies that keep failing in several rooms are only cured by restarting
+# the server (seen 2026-12: failing for a week, back right after a restart). Reading
+# still works then through the foreground copy, so nothing else notices.
+SELF_RESTART_FAILS = 6  # captures in a row whose background copy failed...
+SELF_RESTART_ROOMS = 3  # ...in at least this many rooms
+SELF_RESTART_MIN_GAP_SEC = 3600.0  # between self-restarts, so one that doesn't help can't loop
+SELF_RESTART_EXIT_CODE = 3  # the supervisor restarts the server 5s after any exit but 1
+SELF_RESTART_MARKER = DATA_DIR / "self_restart.txt"  # time of the last self-restart
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
@@ -197,13 +207,16 @@ def capture(room: str) -> Dict:
             controller._log(f"History capture '{room}': lock wait {got - asked:.2f}s, held {done - got:.2f}s")
     if result is None:
         return {"success": False, "error": f"Chat room '{room}' is not open and could not be opened"}
-    warnings = {"link_warnings": result["link_warnings"]} if result.get("link_warnings") else {}
+    # Whether the background copy worked (False: it fell back to the foreground copy)
+    extra = {"background": bool(result.get("background"))}
+    if result.get("link_warnings"):
+        extra["link_warnings"] = result["link_warnings"]
     if not result["success"]:
-        return {"success": False, "error": result["error"], **warnings}
+        return {"success": False, "error": result["error"], **extra}
     saved = store.save(room, parser.parse_chat_text(result["raw_text"])["messages"])
     if saved.get("rejected"):
-        return {"success": False, "error": f"Not saved: {saved['rejected']}", **warnings}
-    return {"success": True, "room_name": room, **saved, **warnings}
+        return {"success": False, "error": f"Not saved: {saved['rejected']}", **extra}
+    return {"success": True, "room_name": room, **saved, **extra}
 
 
 def _copy_locked(room: str) -> Optional[Dict]:
@@ -219,6 +232,59 @@ def _copy_locked(room: str) -> Optional[Dict]:
     return result
 
 
+class CopyHealth:
+    """Ends the server process when background copies keep failing in several rooms.
+
+    The supervisor starts it again, which has brought background copies back. At
+    most one self-restart per SELF_RESTART_MIN_GAP_SEC (kept in a file, so it holds
+    across restarts); within that gap failures are only logged.
+    """
+
+    def __init__(self, marker=SELF_RESTART_MARKER, exit_fn=os._exit, now=time.time):
+        self._marker = marker
+        self._exit = exit_fn
+        self._now = now
+        self._fails = 0
+        self._rooms: set = set()
+        self._held_logged = False
+
+    def record(self, room: str, background: Optional[bool]):
+        """One capture's outcome; ``background`` None means no copy was tried."""
+        if background is None:
+            return
+        if background:
+            self._fails, self._rooms, self._held_logged = 0, set(), False
+            return
+        self._fails += 1
+        self._rooms.add(room)
+        if self._fails >= SELF_RESTART_FAILS and len(self._rooms) >= SELF_RESTART_ROOMS:
+            self._restart()
+
+    def _last_restart(self) -> float:
+        try:
+            return float(self._marker.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return 0.0
+
+    def _restart(self):
+        now = self._now()
+        last = self._last_restart()
+        if now - last < SELF_RESTART_MIN_GAP_SEC:
+            if not self._held_logged:
+                controller._log(f"History: background copy failed {self._fails} times in {len(self._rooms)} rooms; "
+                                f"not restarting, the last self-restart was {now - last:.0f}s ago")
+                self._held_logged = True
+            return
+        try:
+            self._marker.write_text(f"{now:.0f}\n", encoding="utf-8")
+        except OSError as e:
+            controller._log(f"History: could not write {self._marker}: {e}; not restarting")
+            return
+        controller._log(f"History: background copy failed {self._fails} times in {len(self._rooms)} rooms; "
+                        f"restarting the server (exit {SELF_RESTART_EXIT_CODE})")
+        self._exit(SELF_RESTART_EXIT_CODE)
+
+
 class HistoryRecorder:
     """Background thread capturing every recorded room at its interval.
 
@@ -226,8 +292,9 @@ class HistoryRecorder:
     Once started the thread stays alive and idles while no room is recorded.
     """
 
-    def __init__(self, history: HistoryStore = store):
+    def __init__(self, history: HistoryStore = store, health: Optional[CopyHealth] = None):
         self._store = history
+        self._health = health or CopyHealth()
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._due: Dict[str, float] = {}
@@ -273,6 +340,7 @@ class HistoryRecorder:
                                       or "; ".join(res.get("link_warnings", [])) or None)
                 if res.get("error"):
                     controller._log(f"History: {r['room']}: {res['error']}")
+                self._health.record(r["room"], res.get("background"))  # may end the process
         controller._log("History recorder stopped")
 
 
