@@ -6,6 +6,7 @@ from typing import Dict, Optional
 
 from mcp.server.fastmcp import FastMCP
 
+from kakao_mcp import __version__
 from kakao_mcp import controller
 from kakao_mcp import parser
 from kakao_mcp import config
@@ -22,6 +23,8 @@ app = FastMCP(
     "kakao-mcp-server",
     instructions="MCP Server for KakaoTalk PC automation via Win32 API",
 )
+# FastMCP has no version argument and would announce the mcp library's version
+app._mcp_server.version = __version__
 
 # Tools that are easy to get an account restricted with stay unregistered
 # unless their variable is set.
