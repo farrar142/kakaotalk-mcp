@@ -1,6 +1,7 @@
 """Mock-based unit tests for kakao_mcp.controller."""
 import sys
 import os
+import threading
 import pytest
 from unittest.mock import patch, MagicMock
 
@@ -699,6 +700,30 @@ def test_background_read_gives_up_when_nothing_is_copied(mock_copy, mock_save, m
     assert controller._read_background(33333) == ""
     mock_copy.assert_called_once()
     mock_restore.assert_called_once_with([])
+
+
+@pytest.mark.background
+def test_background_copy_runs_on_a_new_thread_each_time():
+    """A thread that attached to KakaoTalk before can stop getting copies through,
+    so every copy attaches from a thread of its own."""
+    threads = []
+
+    def copy(list_hwnd, timeout_sec):
+        threads.append(threading.current_thread())
+        return f"[A] {list_hwnd}"
+
+    with patch.object(controller, "_background_copy_on_this_thread", side_effect=copy):
+        assert controller._background_copy(33333, 1.0) == "[A] 33333"
+        assert controller._background_copy(44444, 1.0) == "[A] 44444"
+    assert len(threads) == 2 and threads[0] is not threads[1]
+    assert threading.current_thread() not in threads
+
+
+@pytest.mark.background
+def test_background_copy_raises_what_the_copy_raised():
+    with patch.object(controller, "_background_copy_on_this_thread", side_effect=RuntimeError("boom")):
+        with pytest.raises(RuntimeError, match="boom"):
+            controller._background_copy(33333, 1.0)
 
 
 class TestLinkConfirmation:

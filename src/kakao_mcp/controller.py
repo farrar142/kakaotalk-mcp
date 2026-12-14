@@ -948,7 +948,30 @@ def _background_copy(list_hwnd: int, timeout_sec: float) -> str:
 
     The posted keys reach only that window. Ctrl is "held" by attaching to KakaoTalk's
     input thread and setting its keyboard state, restored right after the copy.
+
+    Runs on a new thread every time. Tool calls all run on the server's one event-loop
+    thread and the history recorder on one long-lived thread; after a send or another
+    call that brought a room to the front, a thread that had attached before kept
+    getting nothing back (KakaoTalk ignored the posted keys) until the server restarted,
+    while a thread attaching for the first time copied at once.
     """
+    outcome: Dict[str, object] = {}
+
+    def run():
+        try:
+            outcome["text"] = _background_copy_on_this_thread(list_hwnd, timeout_sec)
+        except BaseException as e:
+            outcome["error"] = e
+
+    worker = threading.Thread(target=run, name="background-copy", daemon=True)
+    worker.start()
+    worker.join(timeout_sec + 5)
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("text", "")
+
+
+def _background_copy_on_this_thread(list_hwnd: int, timeout_sec: float) -> str:
     seq = _user32.GetClipboardSequenceNumber()
     tid = win32process.GetWindowThreadProcessId(list_hwnd)[0]
     me = win32api.GetCurrentThreadId()
