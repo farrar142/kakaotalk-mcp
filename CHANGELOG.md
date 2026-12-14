@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- 글을 보내거나 방을 앞으로 가져온 뒤 방 읽기(뒤 복사)가 느려지고 보내기 확인이 실패하던 문제. 서버를 다시 켜야 풀렸다. 뒤 복사를 매번 새 스레드에서 한다
+
 ## [0.3.0] - 2026-12-14
 
 ### Changed
