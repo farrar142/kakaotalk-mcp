@@ -23,6 +23,18 @@ app = FastMCP(
     instructions="MCP Server for KakaoTalk PC automation via Win32 API",
 )
 
+# Tools that are easy to get an account restricted with stay unregistered
+# unless their variable is set.
+ENABLE_BULK_SEND = "KAKAO_MCP_ENABLE_BULK_SEND"
+ENABLE_OPENCHAT_DIRECT = "KAKAO_MCP_ENABLE_OPENCHAT_DIRECT"
+
+
+def optional_tool(env_var: str):
+    """app.tool() when ``env_var`` is 1/true/yes/on at startup, else not a tool."""
+    if os.environ.get(env_var, "").strip().lower() in ("1", "true", "yes", "on"):
+        return app.tool()
+    return lambda fn: fn
+
 
 @app.tool()
 @guard(READ)
@@ -70,7 +82,9 @@ def kakao_list_chats(limit: int = 20, unread_only: bool = False) -> Dict:
     brought to the front, and the mouse, keyboard and clipboard are not used.
     Rooms not open as windows (e.g. a new 1:1 chat) show up here too.
 
-    The text is read by OCR. A field that could not be read clearly is null and named
+    The text is read by OCR. Room names and previews can have wrong characters even
+    when not listed in `uncertain`: do not use them as an exact room title or as the
+    original text. The unread count and the time are the main values. A field that could not be read clearly is null and named
     in the row's `uncertain`; `unread` is 0 for no badge and null when unreadable.
     Only the rows visible on the screen are read (`has_more`: more exist or a row is
     cut off at the bottom). An error with `error_code` says why the list can't be read
@@ -133,7 +147,7 @@ def kakao_send_message(room_name: str, message: str) -> Dict:
         return {"error": f"Failed to send message: {e}"}
 
 
-@app.tool()
+@optional_tool(ENABLE_BULK_SEND)
 @guard(SEND)
 @ui_exclusive
 def kakao_send_bulk(room_names: list[str], message: str, interval_sec: float = 0.5) -> Dict:
@@ -203,7 +217,8 @@ def kakao_read_messages(room_name: str, max_messages: int = 50) -> Dict:
     Uses clipboard-based reading (Ctrl+A, Ctrl+C on the chat list).
     Each message has date (YYYY-MM-DD) and time24 (HH:MM); everything read is
     also saved to the chat history DB (see kakao_history_search).
-    NOTE: This briefly brings the chat window to the foreground.
+    The window stays where it is (even minimized); it is brought to the
+    foreground only if the background copy returns nothing.
 
     Args:
         room_name: Exact title of the chat room window.
@@ -322,7 +337,8 @@ def kakao_start_monitor(
     """Start monitoring a KakaoTalk chat room for keyword matches.
     Runs in background, checking for new messages at the specified interval.
     Use kakao_get_monitor_events() to retrieve detected keyword matches.
-    NOTE: The chat room window must be open. Polling brings it to foreground briefly.
+    NOTE: The chat room window must be open. Polling reads it in the background
+    (foreground only if the background copy returns nothing).
 
     Args:
         room_name: Exact title of the chat room window to monitor.
@@ -392,7 +408,8 @@ def kakao_history_record(room_names: list[str], interval_sec: float = 300) -> Di
     interval short enough that no messages scroll out between captures. A room
     whose window is closed is opened by search first. Recording continues after
     server restarts until kakao_history_stop.
-    NOTE: Every capture briefly brings the room window to the foreground.
+    Captures read the window in the background (foreground only if that returns
+    nothing, or to reopen a closed window by search).
 
     Args:
         room_names: Exact titles of the chat rooms to record.
@@ -656,7 +673,7 @@ def kakao_leave_room(room_name: str, confirm: bool = False) -> Dict:
     return _openchat_call(openchat.leave_room, room_name)
 
 
-@app.tool()
+@optional_tool(ENABLE_OPENCHAT_DIRECT)
 @guard(SEND)
 @ui_exclusive
 def kakao_open_openchat_direct(room_name: str, nickname: str) -> Dict:
@@ -681,7 +698,7 @@ def kakao_open_openchat_direct(room_name: str, nickname: str) -> Dict:
     return _openchat_call(direct.open_direct, room_name, nickname)
 
 
-@app.tool()
+@optional_tool(ENABLE_OPENCHAT_DIRECT)
 @guard(SEND)
 @ui_exclusive
 def kakao_send_openchat_direct(room_name: str, nickname: str, text: str) -> Dict:

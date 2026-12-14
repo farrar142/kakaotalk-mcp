@@ -1,12 +1,20 @@
 """Template matching (templates.py): fixed spot, a few px of shift, display scale."""
 from unittest.mock import patch
 
+import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from kakao_mcp import config, screen, templates
 
 NAME = "link_warning"
 DIALOG = (262, 182)
+
+
+def _korean_font():
+    try:
+        return ImageFont.truetype("malgun.ttf", 15)
+    except OSError:
+        return None
 
 
 def _dialog(offset=(0, 0), scale=1.0, text=None):
@@ -16,7 +24,7 @@ def _dialog(offset=(0, 0), scale=1.0, text=None):
     if text is None:
         shot.paste(Image.open(templates.DIR / f"{NAME}.png"), (x + offset[0], y + offset[1]))
     else:
-        ImageDraw.Draw(shot).text((x + 2, y + 1), text, font=ImageFont.truetype("malgun.ttf", 15), fill=0)
+        ImageDraw.Draw(shot).text((x + 2, y + 1), text, font=_korean_font(), fill=0)
     if scale != 1.0:
         shot = shot.resize((round(DIALOG[0] * scale), round(DIALOG[1] * scale)), Image.LANCZOS)
     return shot
@@ -26,9 +34,13 @@ def test_same_picture_scores_zero():
     assert templates.score(_dialog(), NAME) == 0.0
 
 
-def test_blank_or_other_text_does_not_match():
+def test_blank_does_not_match():
     assert templates.score(Image.new("L", DIALOG, 255), NAME) == 1.0
-    assert not templates.matches(_dialog(text="김지애"), NAME)
+
+
+@pytest.mark.skipif(_korean_font() is None, reason="Korean font malgun.ttf is not installed")
+def test_other_text_does_not_match():
+    assert not templates.matches(_dialog(text="홍길동"), NAME)
 
 
 def test_small_shift_is_allowed():

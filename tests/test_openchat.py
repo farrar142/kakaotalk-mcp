@@ -40,7 +40,7 @@ class TestFuzzyMatching:
         assert ocr.normalize("재팅방 나가기") == ocr.normalize("채팅방 나가기")
 
     def test_similarity_substring(self):
-        assert ocr.similarity("샌드코프 테스트", "샌드코프테스트") == 1.0
+        assert ocr.similarity("예시 테스트", "예시테스트") == 1.0
 
     def test_short_fragment_is_not_a_match(self):
         lines = [{"text": "다."}, {"text": "위 내용을 모두 확인하였습니다."}]
@@ -67,21 +67,21 @@ class TestParseItem:
 
     def test_title_desc_meta(self):
         item = self._parse(
-            [self._line("0 파이썬 처음처럼", 10), self._line("#파이썬 #입장코드", 40), self._line("531경", 70)],
+            [self._line("0 파이썬 첫걸음 모임", 10), self._line("#파이썬 #입장코드", 40), self._line("531경", 70)],
             [20, 140, 140],
         )
-        assert item["title"] == "파이썬 처음처럼"
+        assert item["title"] == "파이썬 첫걸음 모임"
         assert item["description"] == "#파이썬 #입장코드"
         assert item["members"] == 531
         assert item["complete"] is True
 
     def test_two_line_title_and_activity(self):
         item = self._parse(
-            [self._line("<코딩 테스트 합격자 되기>(파이썬/", 5), self._line("JS)", 25),
+            [self._line("<알고리즘 함께 풀기>(파이썬/", 5), self._line("JS)", 25),
              self._line("#코딩 #알고리즘", 50), self._line("798옇 30분 전", 75)],
             [20, 20, 140, 140],
         )
-        assert item["title"] == "<코딩 테스트 합격자 되기>(파이썬/ JS)"
+        assert item["title"] == "<알고리즘 함께 풀기>(파이썬/ JS)"
         assert item["members"] == 798
 
 

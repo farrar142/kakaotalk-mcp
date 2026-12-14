@@ -7,7 +7,7 @@ return the title of the 1:1 chat window that opens.
 Sender labels are small text on the message background, which OCR of the whole
 window mostly misses. So the profile pictures are found first by their pixels, and
 only the strip beside each one is read, a few ways, and compared jamo by jamo
-(OCR slips are mostly one jamo: 가플랜 → 가를린). The profile window's nickname is
+(OCR slips are mostly one jamo: 새콤달콤 → 새곰달콤). The profile window's nickname is
 then checked strictly before anything is pressed.
 
 A profile without the "1:1오픈채팅" button is reported as
@@ -216,7 +216,7 @@ def group_senders(shot: Image.Image, labels: List[Dict], scale: float = 1.0) -> 
 
 
 def profile_nickname_matches(text: str, nickname: str) -> bool:
-    """The profile window reads ``nickname``: same length, at most a jamo slip (박지윤 → 박지운)."""
+    """The profile window reads ``nickname``: same length, at most a jamo slip (최서연 → 최서언)."""
     if is_same_nickname(text, nickname):
         return True
     a, b = ocr.normalize(text), ocr.normalize(nickname)

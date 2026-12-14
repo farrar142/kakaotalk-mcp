@@ -29,14 +29,14 @@ class TestParseWhen:
 
 class TestParseMeta:
     def test_author_and_comments(self):
-        meta = board._parse_meta("2023년 7월 27일 오후 2:56 • Kai • 덧글 195")
-        assert meta["author"] == "Kai"
+        meta = board._parse_meta("2023년 7월 27일 오후 2:56 • Sam • 덧글 195")
+        assert meta["author"] == "Sam"
         assert meta["comments"] == 195
         assert meta["posted_raw"] == "2023년 7월 27일 오후 2:56"
 
     def test_no_comments(self):
-        meta = board._parse_meta("17시간 전 • 방구석/Ai자동화")
-        assert (meta["author"], meta["comments"]) == ("방구석/Ai자동화", None)
+        meta = board._parse_meta("17시간 전 • 산책길/사진모임")
+        assert (meta["author"], meta["comments"]) == ("산책길/사진모임", None)
 
 
 def _line(text, y, h=12):
@@ -53,10 +53,10 @@ class TestVisibleItems:
             return board._visible_items(1)
 
     def test_groups_titles_with_meta(self):
-        lines = [_line("[무료 배포] 컷 없이 30초", 20), _line("5종 · 채점표", 35),
-                 _line("17시간 전 • 방구석", 54), _line("새 영상", 100), _line("23시간 전 • 방구석", 130)]
-        items = self._items(lines, {"17시간 전 • 방구석", "23시간 전 • 방구석"})
-        assert [i["title"] for i in items] == ["[무료 배포] 컷 없이 30초 5종 · 채점표", "새 영상"]
+        lines = [_line("[모임 안내] 이번 주 산책", 20), _line("코스 · 준비물", 35),
+                 _line("17시간 전 • 산책길", 54), _line("새 영상", 100), _line("23시간 전 • 산책길", 130)]
+        items = self._items(lines, {"17시간 전 • 산책길", "23시간 전 • 산책길"})
+        assert [i["title"] for i in items] == ["[모임 안내] 이번 주 산책 코스 · 준비물", "새 영상"]
         assert items[0]["cy"] == 26 + config.BOARD_LIST_TOP
 
     def test_title_cut_at_top_is_skipped(self):
@@ -70,10 +70,10 @@ class TestVisibleItems:
         assert self._items(lines, {"게시물 저장주기 안내", "게시판에 등록된 게시물은 최대 90일"}) == []
 
     def test_same_allows_ocr_noise(self):
-        a = {"title": "로그인도 안 했는데, 서버가 공격자의 코드를 실 험할 수", "meta": "10월 24일 오후 1.09 • 방구석"}
-        b = {"title": "로그인도 안 했는데, 서버가 공격자의 코드를 실 행할 수", "meta": "10월 24일 오후 1.09 • 방구석"}
+        a = {"title": "비가 갠 뒤의 강변 산책로에서 만난 풍경을 함께 불 수", "meta": "10월 24일 오후 1.09 • 산책길"}
+        b = {"title": "비가 갠 뒤의 강변 산책로에서 만난 풍경을 함께 볼 수", "meta": "10월 24일 오후 1.09 • 산책길"}
         assert board._same(a, b)
-        assert not board._same(a, {"title": "다른 글", "meta": "10월 23일 오후 6:15 • 방구석"})
+        assert not board._same(a, {"title": "다른 글", "meta": "10월 23일 오후 6:15 • 산책길"})
 
 
 class TestOpenBoard:

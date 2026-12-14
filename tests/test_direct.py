@@ -24,14 +24,14 @@ class TestLabelMatches:
     @pytest.mark.parametrize("read, nickname", [
         ("홍길동", "홍길동"), ("홍 길 동 ", "홍길동"),
         # OCR slips seen on the VM: one jamo off, a lost first syllable, a badge after the name
-        ("가를린", "가플랜"), ("하나들들", "하나둘둘"), ("서지인", "서지언"), ("쁜 여부지", "기쁜 어부지"),
-        ("Minho ParkKk", "Minho Park"),
+        ("새곰달콤", "새콤달콤"), ("두루들들", "두루둘둘"), ("한도인", "한도언"), ("른 고래팝", "푸른 고래밥"),
+        ("Sample UserKk", "Sample User"),
     ])
     def test_reads_with_ocr_slips(self, read, nickname):
         assert direct.label_matches(read, nickname)
 
     @pytest.mark.parametrize("read, nickname", [
-        ("다른사람", "홍길동"), ("가나다", "라마"), ("민수", "지호"), ("저는 외주개발자입니다", "외주개발자"),
+        ("다른사람", "홍길동"), ("가나다", "라마"), ("민수", "지호"), ("저는 취미사진가입니다", "취미사진가"),
     ])
     def test_other_names_do_not_match(self, read, nickname):
         assert not direct.label_matches(read, nickname)
@@ -43,17 +43,17 @@ class TestLabelMatches:
 
 class TestProfileNickname:
     def test_one_jamo_slip_same_length(self):
-        assert direct.profile_nickname_matches("박지운", "박지윤")
+        assert direct.profile_nickname_matches("최서언", "최서연")
 
-    @pytest.mark.parametrize("read", ["박지", "박지윤님", "김지윤다", "이민수"])
+    @pytest.mark.parametrize("read", ["최서", "최서연님", "정서연다", "한도윤"])
     def test_other_names(self, read):
-        assert not direct.profile_nickname_matches(read, "박지윤")
+        assert not direct.profile_nickname_matches(read, "최서연")
 
     def test_white_nickname_read_again_inverted(self):
         img = Image.new("RGB", (300, 600), (40, 160, 90))
         lines = [line("71승卜04", x=126, y=436, w=44, h=10)]
-        with patch.object(direct.ocr, "recognize", side_effect=[[line("박지윤")], []]) as rec:
-            assert "박지윤" in direct.profile_readings(img, lines)
+        with patch.object(direct.ocr, "recognize", side_effect=[[line("최서연")], []]) as rec:
+            assert "최서연" in direct.profile_readings(img, lines)
         assert rec.call_count == 2
 
 
