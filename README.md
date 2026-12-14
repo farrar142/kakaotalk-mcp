@@ -12,6 +12,78 @@
 
 Claude Desktop, Claude Code 등 MCP 클라이언트에서 카카오톡 메시지를 보내고, 읽고, 채팅방을 관리할 수 있습니다.
 
+## 시작하기
+
+카카오톡과 이 서버는 가상 컴퓨터(또는 따로 둔 Windows PC)에 두고, 내 컴퓨터의 Claude 가 HTTP 로 부릅니다.
+
+```mermaid
+flowchart LR
+    subgraph me["내 컴퓨터"]
+        claude["Claude Code"]
+    end
+    subgraph vm["가상 컴퓨터 (Windows, 로그인된 화면)"]
+        server["kakaotalk-mcp<br/>:8765/mcp"]
+        kakao["카카오톡 PC"]
+        db[("history.db")]
+    end
+    claude -- "HTTP + 토큰 (내부망)" --> server
+    server -- "Win32 API" --> kakao
+    server --> db
+```
+
+**1. 가상 컴퓨터 준비** — Windows 10/11에 카카오톡 PC(로그인), Python 3.10 이상, Git 을 설치합니다.
+
+**2. 설치** (가상 컴퓨터)
+
+```bash
+pip install git+https://github.com/farrar142/kakaotalk-mcp
+```
+
+**3. 인증 설정과 토큰** (가상 컴퓨터)
+
+```bash
+kakaotalk-mcp auth init --public-url http://<가상 컴퓨터 주소>:8765
+```
+
+```bash
+kakaotalk-mcp token create --name my-pc --scopes kakao.read,kakao.send
+```
+
+`auth init` 은 비밀번호(10자 이상)를 묻고 TOTP 시크릿을 출력합니다. 둘은 [공개 접속](#공개-접속-claude-커스텀-커넥터-oauth-21)의 로그인 화면에서만 쓰이고, `http://` 주소에서는 토큰만 검사합니다.
+`token create` 가 출력하는 `kmcp_pat_...` 토큰은 한 번만 보입니다. 방 참여·만들기·나가기까지 맡기려면 `--scopes` 에 `kakao.manage` 를 더합니다.
+
+**4. 서버 실행** (가상 컴퓨터의 로그인된 데스크톱에서. SSH 나 서비스로 띄우면 카카오톡 창에 접근할 수 없습니다)
+
+```bash
+kakaotalk-mcp --transport streamable-http --host 0.0.0.0
+```
+
+다른 컴퓨터에서 접속되지 않으면 Windows 방화벽에서 8765 포트를 **내부망에만** 허용합니다.
+
+**5. 등록** (내 컴퓨터)
+
+```bash
+claude mcp add --transport http kakao http://<가상 컴퓨터 주소>:8765/mcp --header "Authorization: Bearer <토큰>"
+```
+
+`<가상 컴퓨터 주소>` 는 3번과 5번에 똑같이 적습니다. 서버는 다른 Host 헤더의 요청을 거절합니다.
+
+### 한 컴퓨터에서 쓰기
+
+카카오톡과 Claude 가 같은 PC 에 있으면 설치 뒤 stdio 로 바로 등록합니다. 인증 설정은 필요 없습니다.
+
+```bash
+claude mcp add kakao -- kakaotalk-mcp
+```
+
+## 위험 안내
+
+- **카카오의 공식 기능이 아닙니다.** 카카오톡 PC 화면을 자동으로 조작하므로 계정이 제한될 수 있습니다. 잃으면 곤란한 계정에는 쓰지 마세요.
+- **대화가 디스크에 남습니다.** `kakao_history_record` 로 기록을 켜면 대화가 서버를 돌리는 컴퓨터의 `%LOCALAPPDATA%\kakaotalk-mcp\history.db` 에 암호화 없이 저장됩니다. `kakao_read_messages` 와 키워드 모니터가 읽은 메시지도 같은 곳에 저장됩니다.
+- **남이 보낸 글이 AI 에게 지시로 읽힐 수 있습니다.** 읽은 메시지·게시글은 다른 사람이 쓴 것입니다. 보내기·나가기 도구를 묻지 않고 실행하게 두지 마세요. 토큰 권한을 `kakao.read` 만 주면 보낼 수 없습니다.
+- **8765 포트를 인터넷에 열지 마세요.** 공유기 포트 포워딩을 걸지 않습니다.
+- **HTTP 는 암호화되지 않습니다.** 토큰과 대화가 그대로 지나가므로 믿는 내부망에서만 쓰세요. 밖에서 써야 하면 VPN 이나 [HTTPS 리버스 프록시](#공개-접속-claude-커스텀-커넥터-oauth-21)를 씁니다.
+
 ## 주요 기능
 
 ### 기본 도구
@@ -22,7 +94,6 @@ Claude Desktop, Claude Code 등 MCP 클라이언트에서 카카오톡 메시지
 | `kakao_list_open_rooms` | 열려있는 채팅방 목록 조회 |
 | `kakao_open_room` | 채팅방 검색 및 열기 |
 | `kakao_send_message` | 채팅방에 메시지 전송 |
-| `kakao_send_bulk` | 여러 채팅방에 동일 메시지 일괄 전송 |
 | `kakao_send_mention` | @멘션과 함께 메시지 전송 |
 | `kakao_read_messages` | 채팅방 메시지 읽기 (날짜·24시간 시각 포함, 읽은 내용은 대화 기록 DB에도 저장) |
 | `kakao_extract_links` | 채팅방에서 공유된 URL 추출 |
@@ -38,8 +109,6 @@ Claude Desktop, Claude Code 등 MCP 클라이언트에서 카카오톡 메시지
 | `kakao_openchat_create` | 그룹 오픈채팅방 만들기 (이름, 소개, 주제, 검색 허용 등) |
 | `kakao_leave_room` | 채팅방 나가기 (`confirm=true` 필요) |
 | `kakao_get_room_link` | 오픈채팅방 공유 URL 가져오기 |
-| `kakao_open_openchat_direct` | 방 참여자의 닉네임으로 1:1 채팅 열기 (방 메시지에서 닉네임을 찾아 프로필 → 「1:1오픈채팅」). 프로필에 그 단추가 없으면(기본 카카오프렌즈 그림 프로필 등) `direct_not_allowed`, 닉네임이 겹치면 `ambiguous_nickname` |
-| `kakao_send_openchat_direct` | 위와 같이 1:1을 열고 첫 메시지까지 전송 |
 
 참여한 오픈채팅방은 일반 채팅방과 같은 창이므로 `kakao_send_message`, `kakao_read_messages` 등을 그대로 사용합니다.
 
@@ -67,6 +136,24 @@ Claude Desktop, Claude Code 등 MCP 클라이언트에서 카카오톡 메시지
 | `kakao_start_monitor` | 채팅방 키워드 모니터링 시작 |
 | `kakao_stop_monitor` | 모니터링 중지 |
 | `kakao_get_monitor_events` | 감지된 키워드 이벤트 조회 |
+
+### 켜야 나오는 도구
+
+계정이 제한되기 쉬운 기능이라 기본으로는 도구 목록에 없습니다. 서버를 띄우는 컴퓨터에서 환경 변수를 `1` 로 두면 등록됩니다.
+
+| 환경 변수 | 도구 | 설명 |
+|------|------|------|
+| `KAKAO_MCP_ENABLE_BULK_SEND` | `kakao_send_bulk` | 여러 채팅방에 동일 메시지 일괄 전송 |
+| `KAKAO_MCP_ENABLE_OPENCHAT_DIRECT` | `kakao_open_openchat_direct` | 방 참여자의 닉네임으로 1:1 채팅 열기 (방 메시지에서 닉네임을 찾아 프로필 → 「1:1오픈채팅」). 프로필에 그 단추가 없으면(기본 카카오프렌즈 그림 프로필 등) `direct_not_allowed`, 닉네임이 겹치면 `ambiguous_nickname` |
+| `KAKAO_MCP_ENABLE_OPENCHAT_DIRECT` | `kakao_send_openchat_direct` | 위와 같이 1:1을 열고 첫 메시지까지 전송 |
+
+이미 이 도구를 쓰던 설치는 변수를 둔 뒤 서버를 다시 띄웁니다.
+
+```bash
+setx KAKAO_MCP_ENABLE_BULK_SEND 1
+```
+
+`setx` 는 새로 여는 터미널부터 적용됩니다. 자동 실행(시작프로그램)은 로그오프했다가 다시 로그온해야 읽습니다. stdio 로 등록했다면 `claude mcp add kakao --env KAKAO_MCP_ENABLE_BULK_SEND=1 -- kakaotalk-mcp` 처럼 넘깁니다.
 
 ## 요구사항
 
@@ -156,7 +243,7 @@ Claude Code 설정에서 MCP 서버 추가:
 claude mcp add kakao -- uvx --from git+https://github.com/farrar142/kakaotalk-mcp kakaotalk-mcp
 ```
 
-또는 `.claude/settings.json`에 직접 추가:
+또는 프로젝트의 `.mcp.json`에 직접 추가:
 
 ```json
 {
@@ -169,24 +256,26 @@ claude mcp add kakao -- uvx --from git+https://github.com/farrar142/kakaotalk-mc
 }
 ```
 
-### 원격 실행 (VM 등)
+### 원격 실행 옵션
 
-UI 자동화는 로그인된 데스크톱 세션에서만 동작하므로, 카카오톡이 있는 PC(VM)의 사용자 세션에서 HTTP 모드로 실행하고 다른 PC에서 접속합니다. SSH나 서비스로 실행하면 카카오톡 창에 접근할 수 없습니다.
+[시작하기](#시작하기)의 명령에 쓰는 옵션입니다.
+
+| 옵션 | 환경 변수 | 기본값 |
+|------|------|------|
+| `--transport` (`stdio` / `sse` / `streamable-http`) | | `stdio` |
+| `--host` | `KAKAO_MCP_HOST` | `127.0.0.1` |
+| `--port` | `KAKAO_MCP_PORT` | `8765` |
+| `--auth-config` | `KAKAO_MCP_AUTH_CONFIG` | `%LOCALAPPDATA%\kakaotalk-mcp\auth.toml` |
+| `--insecure-no-auth` | | 꺼짐 |
+
+`auth.toml` 이 없으면 localhost 가 아닌 주소로는 서버가 뜨지 않습니다. `--insecure-no-auth` 를 주면 뜨지만, 포트에 닿는 누구나 카카오톡을 조작할 수 있습니다.
+
+토큰 관리: `kakaotalk-mcp token list`, `kakaotalk-mcp token revoke <이름>`, `kakaotalk-mcp token revoke --all`.
+
+로그온 시 자동 실행(시작프로그램 폴더, 관리자 권한 불필요, 종료되면 다시 시작)은 저장소를 받은 폴더에서 실행합니다. `-Pythonw` 에는 패키지를 설치한 Python 의 `pythonw.exe` 를 넘깁니다.
 
 ```bash
-kakaotalk-mcp --transport streamable-http --host 0.0.0.0 --port 8765
-```
-
-```bash
-claude mcp add --transport http kakao http://<VM-IP>:8765/mcp
-```
-
-`--host`가 localhost가 아니면 DNS 리바인딩 보호가 꺼지므로, 방화벽으로 접근 가능한 주소를 제한하세요.
-
-로그온 시 자동 실행(시작프로그램 폴더, 관리자 권한 불필요, 종료되면 5초 후 재시작):
-
-```bash
-powershell -ExecutionPolicy Bypass -File scripts\install_autostart.ps1
+powershell -ExecutionPolicy Bypass -File scripts\install_autostart.ps1 -Pythonw <pythonw.exe 경로>
 ```
 
 로그는 `%LOCALAPPDATA%\kakaotalk-mcp\server.log`, 해제는 `-Uninstall`.
@@ -227,69 +316,56 @@ Claude에게 자연어로 요청하면 됩니다:
 - "홍길동 채팅방에서 공유된 링크 추출해줘"
 - "이 이미지를 홍길동에게 보내줘: C:\Users\사용자\Pictures\photo.jpg"
 - "최근 카카오톡 이미지 다운로드해줘"
-- "홍길동, 김철수, 이영희에게 '내일 회의 참석 부탁드립니다' 보내줘"
-- "공학자들 채팅방에서 '회의', '점심' 키워드를 모니터링하고 감지되면 답장해줘"
+- "개발 모임 채팅방에서 '회의', '점심' 키워드를 모니터링하고 감지되면 답장해줘"
 - "모니터링 중지해줘"
 - "'파이썬' 오픈채팅방 검색해줘"
 - "검색 결과 두 번째 방에 랜덤 닉네임으로 참여해줘"
-- "샌드코프 테스트 방에 '파라' 닉네임으로 참여해줘"
-- "'샌드코프 테스트' 방에 '안녕하세요' 보내고 공유 링크 알려줘"
+- "예시 스터디 방에 '새봄' 닉네임으로 참여해줘"
+- "'예시 스터디' 방에 '안녕하세요' 보내고 공유 링크 알려줘"
 - "'스터디 모임' 오픈채팅방 만들어줘, 주제는 자기계발"
-- "'샌드코프 테스트' 방에서 나가줘"
+- "'예시 스터디' 방에서 나가줘"
 
 ## 제한사항 및 주의사항
 
 - **Windows 전용**: Win32 API를 사용하므로 macOS/Linux에서는 동작하지 않습니다.
-- **포그라운드 필요**: 메시지 읽기(`kakao_read_messages`), 채팅방 열기(`kakao_open_room`), 멘션 전송(`kakao_send_mention`) 시 카카오톡 창이 잠시 최전면으로 올라옵니다.
+- **읽기는 창을 올리지 않음**: `kakao_read_messages`, `kakao_extract_links`, 대화 기록, 키워드 모니터는 채팅방 창을 그 자리에 둔 채(최소화돼 있어도) 읽습니다. 백그라운드 읽기가 빈 결과를 낼 때만 창을 앞으로 올립니다. `kakao_read_board`, `kakao_get_room_link`, `kakao_download_images` 도 창을 올리지 않습니다.
+- **창이 앞으로 올라오는 동작**: 아래는 화면과 마우스·키보드를 잠깐 가져가므로, 그동안 그 컴퓨터를 만지지 마세요.
+  - 보내기: `kakao_send_message`, `kakao_send_mention`, `kakao_send_image`, `kakao_send_bulk`, `kakao_send_openchat_direct`
+  - 방 열기: `kakao_open_room`, 닫힌 방을 검색으로 다시 여는 경우(일괄 전송, 대화 기록, 카톡 감시)
+  - 오픈채팅: `kakao_openchat_search`, `kakao_openchat_join`, `kakao_openchat_create`, 1:1·단체방에서의 `kakao_leave_room`
 - **멘션(@) 기능**: `kakao_send_mention`은 '@이름'을 유니코드 문자로 입력해 멘션 목록을 띄웁니다(한/영 상태와 무관, 영문·숫자·이모지 섞인 이름도 됨). 목록에 정확히 1명이 남을 때만 고르고, 0명·2명 이상이면 입력창을 비우고 `error_code`(`mention_not_found` / `ambiguous_mention`)를 돌려줍니다.
 - **클립보드 사용**: 메시지 읽기/전송 시 시스템 클립보드를 사용합니다. 작업 중 클립보드 내용이 변경될 수 있습니다.
 - **채팅방 이름 정확히 입력**: `kakao_send_message`, `kakao_read_messages`는 채팅방 창 제목이 정확히 일치해야 합니다. 먼저 `kakao_list_open_rooms`로 정확한 이름을 확인하세요.
 - **이미지 전송**: `kakao_send_image`는 파일을 클립보드에 복사한 후 Ctrl+V로 붙여넣는 방식입니다. 전송 확인 다이얼로그가 자동으로 처리됩니다. JPG, PNG, GIF, BMP, WebP 형식을 지원합니다.
 - **이미지 다운로드**: 카카오톡 로컬 캐시에서 가져오며, 채팅방별 구분 없이 최근 캐시된 이미지가 다운로드됩니다.
-- **대화 기록**: `kakao_history_record`는 채팅방 창을 앞으로 가져오지 않고 수집합니다(최소 간격 10초, 백그라운드 읽기가 안 될 때만 잠시 최전면으로 올림). 창이 닫혀 있으면 검색으로 다시 열고, 이때는 창이 앞으로 옵니다. 수집할 때마다 창에 불러와 있는 메시지만 저장하고 빈틈은 채우지 않으므로, 빠짐없이 남기려면 그 방의 기록을 계속 켜 두세요. 모든 UI 조작은 하나의 잠금으로 순서대로 실행되어 수집이 다른 도구 호출과 섞이지 않습니다.
+- **대화 기록**: 최소 간격은 10초입니다. 창이 닫혀 있으면 검색으로 다시 열고, 이때는 창이 앞으로 옵니다. 수집할 때마다 창에 불러와 있는 메시지만 저장하고 빈틈은 채우지 않으므로, 빠짐없이 남기려면 그 방의 기록을 계속 켜 두세요. 모든 UI 조작은 하나의 잠금으로 순서대로 실행되어 수집이 다른 도구 호출과 섞이지 않습니다.
 - **카톡 감시**: 대화 기록이 도는 동안 카톡이 죽거나(CrashReporter.exe), 꺼지거나, 다시 시작되거나, 오래 응답하지 않으면 보고 창을 닫고 카톡을 다시 켠 뒤 기록 중인 방을 하나씩 다시 엽니다. 각 사건은 `kakao_history_status`의 `watchdog_events`에 남아, 기록이 빈 구간(detected_at~finished_at)을 알 수 있습니다. 카톡이 로그아웃·잠금 상태면 복구하지 못하고 그 사실을 남깁니다.
 - **링크 보호**: 메시지 목록은 클릭하지 않고 키보드로만 다룹니다. 그래도 작업 중 브라우저 창·탭, 카톡 링크 미리보기, "이 링크에 연결할까요?" 확인 창이 뜨면 자동으로 닫고 원래 창으로 돌아가며, 결과의 `link_warnings`와 `kakao_history_status`의 `link_events`에 남깁니다. 작업하는 몇 초 사이에 직접 연 브라우저 창도 닫힐 수 있습니다.
-- **모니터링 기능**: `kakao_start_monitor`는 백그라운드에서 채팅방을 주기적으로 폴링합니다. 폴링 시마다 카카오톡 창이 잠시 최전면으로 올라오며, 최소 폴링 간격은 3초입니다.
-
-## 로드맵
-
-### v0.2.0 — 서버 사이드 자동 응답 (예정)
-
-클라이언트 폴링 방식의 토큰 비효율 문제를 해결하기 위해, MCP 서버 내부에서 채팅 감지 + AI 답장 생성 + 전송을 처리하는 기능을 추가할 예정입니다.
-
-| 도구 | 설명 |
-|------|------|
-| `kakao_start_auto_reply` | AI 자동 응답 모니터링 시작 (서버 사이드) |
-| `kakao_stop_auto_reply` | 자동 응답 중지 |
-| `kakao_get_auto_reply_log` | 자동 응답 이력 조회 |
-
-**핵심 개선:**
-- 새 메시지 감지는 서버 내부 hash 비교로 처리 (토큰 0)
-- AI 답장이 필요할 때만 Claude API를 최소 컨텍스트(최근 10개 메시지)로 호출
-- 클라이언트 폴링 대비 **토큰 ~99% 절감**
+- **모니터링 기능**: `kakao_start_monitor`는 채팅방을 주기적으로 읽습니다. 최소 간격은 3초입니다.
 
 ## 프로젝트 구조
 
 ```
 kakaotalk-mcp/
-├── pyproject.toml
-├── README.md
-├── CHANGELOG.md
-├── LICENSE
-├── requirements.txt
-├── src/
-│   └── kakao_mcp/
-│       ├── __init__.py
-│       ├── __main__.py      # python -m kakao_mcp 지원
-│       ├── server.py        # MCP 서버 + 13개 도구 정의
-│       ├── controller.py    # Win32 API 래퍼
-│       ├── openchat.py      # 오픈채팅 검색/참여/만들기/나가기
-│       ├── ocr.py           # 화면 캡처 + Windows OCR
-│       ├── parser.py        # 클립보드 텍스트 파싱
-│       └── config.py        # 상수 및 설정
+├── src/kakao_mcp/
+│   ├── server.py        # MCP 서버 + 도구 정의, 실행 옵션
+│   ├── controller.py    # Win32 API 래퍼 (읽기·보내기·방 열기)
+│   ├── openchat.py      # 오픈채팅 검색/참여/만들기/나가기
+│   ├── direct.py        # 오픈채팅 참여자와 1:1
+│   ├── board.py         # 톡게시판 읽기
+│   ├── history.py       # 대화 기록 DB와 주기 수집
+│   ├── watchdog.py      # 카톡 감시·재실행
+│   ├── supervisor.py    # 자동 실행에서 서버를 계속 띄우기
+│   ├── ocr.py           # 화면 캡처 + Windows OCR
+│   ├── screen.py        # 화면 픽셀 판별
+│   ├── templates.py     # 템플릿 이미지 대조
+│   ├── templates/       # 버튼·제목 조각 이미지
+│   ├── parser.py        # 클립보드 텍스트 파싱
+│   ├── config.py        # 상수 및 설정
+│   └── auth/            # OAuth 2.1 인가 서버와 토큰
+├── scripts/             # 자동 실행 등록, 조사 도구
+├── docs/                # 설계 기록
 └── tests/
-    ├── test_parser.py       # 파서 단위 테스트
-    └── test_controller.py   # 컨트롤러 mock 테스트
 ```
 
 ## 라이선스

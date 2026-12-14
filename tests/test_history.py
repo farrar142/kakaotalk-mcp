@@ -8,10 +8,10 @@ CRLF_SAMPLE = (
     "[봇] [오후 11:59] 어서오세요 \n공지 확인 부탁드려요\r\n"
     "2026년 10월 29일 목요일\r\n"
     "파라님이 들어왔습니다.\r\n"
-    "[널널K] [오전 12:05] 반가워요\r\n"
-    "[널널K] [오전 12:05] ㅋㅋ\r\n"
-    "[널널K] [오전 12:05] ㅋㅋ\r\n"
-    "[파라] [오후 12:30] 점심!\r\n"
+    "[달빛K] [오전 12:05] 반가워요\r\n"
+    "[달빛K] [오전 12:05] ㅋㅋ\r\n"
+    "[달빛K] [오전 12:05] ㅋㅋ\r\n"
+    "[새봄] [오후 12:30] 점심!\r\n"
 )
 
 
@@ -65,7 +65,7 @@ class TestHistoryStore:
         assert len(store.search("room", date="2026-10-28")) == 1
         assert len(store.search("room", date_from="2026-10-29", date_to="2026-10-29")) == 4
         assert [r["room"] for r in store.search(keyword="점심")] == ["room"]
-        assert len(store.search("room", sender="널널")) == 3
+        assert len(store.search("room", sender="달빛")) == 3
         assert store.search(keyword="%") == []  # LIKE wildcards are literal
 
     def test_recorded_rooms(self, tmp_path):

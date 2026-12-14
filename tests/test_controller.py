@@ -126,7 +126,7 @@ def _sequence(values):
 
 
 def _send_patches(edit_texts, foreground=11111, activate_error=None,
-                  room_reads=("[파라] [오전 10:00] 안녕", "[파라] [오전 10:00] 안녕\n[파라] [오전 10:01] Hello")):
+                  room_reads=("[새봄] [오전 10:00] 안녕", "[새봄] [오전 10:00] 안녕\n[새봄] [오전 10:01] Hello")):
     """Patch every input/clipboard side effect of send_message_to_room.
 
     ``room_reads``: what successive background copies of the room return."""
@@ -200,7 +200,7 @@ def test_send_message_newline_instead_of_send():
 
 def test_send_message_box_emptied_but_not_in_room():
     result, _ = _run_send(_send_patches([PLACEHOLDER, "Hello", PLACEHOLDER],
-                                        room_reads=["[파라] [오전 10:00] 안녕"]))
+                                        room_reads=["[새봄] [오전 10:00] 안녕"]))
     assert result["success"] is False and result["error_code"] == "not_posted"
 
 
@@ -211,7 +211,7 @@ def test_send_message_room_unreadable():
 
 def test_send_message_counts_earlier_copies():
     # The same text was already in the room: it has to show up once more
-    old = "[파라] [오전 10:00] Hello"
+    old = "[새봄] [오전 10:00] Hello"
     result, _ = _run_send(_send_patches([PLACEHOLDER, "Hello", PLACEHOLDER], room_reads=[old]))
     assert result["error_code"] == "not_posted"
 
