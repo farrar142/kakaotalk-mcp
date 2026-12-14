@@ -12,6 +12,20 @@ PILL = (255, 122, 107)
 W, H, PITCH = 325, 408, 70
 
 
+def _korean_ocr_missing():
+    try:
+        ocr.recognize(Image.new("RGB", (40, 40), "white"))
+    except RuntimeError as e:
+        if "Korean OCR language" not in str(e):
+            raise
+        return True
+    return False
+
+
+# Only for tests that look at what the real OCR reads; CI runners have no Korean OCR
+needs_korean_ocr = pytest.mark.skipif(_korean_ocr_missing(), reason="Korean OCR language is not installed")
+
+
 def _font(name, size):
     try:
         return ImageFont.truetype(os.path.join(FONT_DIR, name), size)
@@ -58,6 +72,7 @@ class TestParseRows:
     def _rows(self, rows, **kw):
         return chatlist.parse_rows(_draw_list(rows, **kw))
 
+    @needs_korean_ocr
     def test_fields_of_each_row(self):
         rows = self._rows([
             ("테스트 모임", "12", "오후 3:08", "내일 일정 확인해 주세요", "7"),
@@ -71,17 +86,22 @@ class TestParseRows:
         assert rows[1]["preview"].startswith("사진을")
         assert not any("uncertain" in r for r in rows)
 
+    @needs_korean_ocr
     def test_one_row_per_room_even_with_a_long_preview(self):
         rows = self._rows([("가나다", None, "어제", "아주 " * 12 + "긴 미리보기", None),
                            ("호두나무 모임", None, "어제", "짧음", None)])
         assert [r["name"] for r in rows] == ["가나다", "호두나무 모임"]
 
     def test_empty_list(self):
-        assert chatlist.parse_rows(Image.new("RGB", (W, H), "white")) == []
+        img = Image.new("RGB", (W, H), "white")
+        assert chatlist.parse_rows(img, recognize=lambda _i, scale=1.0: []) == []
 
     def test_last_row_cut_off_by_the_edge(self):
-        rows = self._rows([("가나다", None, "어제", "하나", None), ("호두", None, "어제", "둘", None)],
-                          height=PITCH + 30)
+        lines = [_line("가나다", 78, 10), _line("어제", 270, 12), _line("하나", 78, 34),
+                 _line("호두", 78, 10 + PITCH), _line("어제", 270, 12 + PITCH)]
+        img = Image.new("RGB", (W, PITCH + 30), "white")
+        rows = chatlist.parse_rows(img, recognize=lambda _i, scale=1.0: lines)
+        assert [r["name"] for r in rows] == ["가나다", "호두"]
         assert not rows[0].get("cut_off")
         assert rows[-1]["cut_off"] is True
 
