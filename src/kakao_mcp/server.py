@@ -10,8 +10,10 @@ from kakao_mcp import controller
 from kakao_mcp import parser
 from kakao_mcp import config
 from kakao_mcp import openchat
+from kakao_mcp import direct
 from kakao_mcp import board
 from kakao_mcp import history
+from kakao_mcp import watchdog
 from kakao_mcp.auth.scopes import MANAGE, READ, SEND, guard
 from kakao_mcp.controller import ui_exclusive
 
@@ -19,6 +21,18 @@ app = FastMCP(
     "kakao-mcp-server",
     instructions="MCP Server for KakaoTalk PC automation via Win32 API",
 )
+
+# Tools that are easy to get an account restricted with stay unregistered
+# unless their variable is set.
+ENABLE_BULK_SEND = "KAKAO_MCP_ENABLE_BULK_SEND"
+ENABLE_OPENCHAT_DIRECT = "KAKAO_MCP_ENABLE_OPENCHAT_DIRECT"
+
+
+def optional_tool(env_var: str):
+    """app.tool() when ``env_var`` is 1/true/yes/on at startup, else not a tool."""
+    if os.environ.get(env_var, "").strip().lower() in ("1", "true", "yes", "on"):
+        return app.tool()
+    return lambda fn: fn
 
 
 @app.tool()
@@ -97,14 +111,13 @@ def kakao_send_message(room_name: str, message: str) -> Dict:
         if not message.strip():
             return {"error": "Message cannot be empty"}
         result = controller.send_message_to_room(room_name, message)
-        if result["success"]:
-            return {"message": result["message"]}
-        return {"error": result["error"]}
+        # message (+ verified, warning) on success; error (+ error_code) on failure
+        return {k: v for k, v in result.items() if k != "success"}
     except Exception as e:
         return {"error": f"Failed to send message: {e}"}
 
 
-@app.tool()
+@optional_tool(ENABLE_BULK_SEND)
 @guard(SEND)
 @ui_exclusive
 def kakao_send_bulk(room_names: list[str], message: str, interval_sec: float = 0.5) -> Dict:
@@ -174,7 +187,8 @@ def kakao_read_messages(room_name: str, max_messages: int = 50) -> Dict:
     Uses clipboard-based reading (Ctrl+A, Ctrl+C on the chat list).
     Each message has date (YYYY-MM-DD) and time24 (HH:MM); everything read is
     also saved to the chat history DB (see kakao_history_search).
-    NOTE: This briefly brings the chat window to the foreground.
+    The window stays where it is (even minimized); it is brought to the
+    foreground only if the background copy returns nothing.
 
     Args:
         room_name: Exact title of the chat room window.
@@ -293,7 +307,8 @@ def kakao_start_monitor(
     """Start monitoring a KakaoTalk chat room for keyword matches.
     Runs in background, checking for new messages at the specified interval.
     Use kakao_get_monitor_events() to retrieve detected keyword matches.
-    NOTE: The chat room window must be open. Polling brings it to foreground briefly.
+    NOTE: The chat room window must be open. Polling reads it in the background
+    (foreground only if the background copy returns nothing).
 
     Args:
         room_name: Exact title of the chat room window to monitor.
@@ -363,7 +378,8 @@ def kakao_history_record(room_names: list[str], interval_sec: float = 300) -> Di
     interval short enough that no messages scroll out between captures. A room
     whose window is closed is opened by search first. Recording continues after
     server restarts until kakao_history_stop.
-    NOTE: Every capture briefly brings the room window to the foreground.
+    Captures read the window in the background (foreground only if that returns
+    nothing, or to reopen a closed window by search).
 
     Args:
         room_names: Exact titles of the chat rooms to record.
@@ -405,11 +421,15 @@ def kakao_history_stop(room_names: Optional[list[str]] = None) -> Dict:
 @guard(READ)
 def kakao_history_status() -> Dict:
     """Show recorded rooms (interval, last capture, errors) and stored message counts per room.
-    link_events lists windows the server closed because a link was opened by accident."""
+    link_events lists windows the server closed because a link was opened by accident.
+    watchdog_events lists KakaoTalk crashes, restarts and hangs the recorder noticed
+    (detected_at, reasons, actions, rooms_reopened/rooms_failed, finished_at, success);
+    nothing is recorded between detected_at and finished_at."""
     try:
         return {
             "recorder_running": history.recorder.is_running,
             "link_events": list(controller.LINK_EVENTS),
+            "watchdog_events": list(watchdog.EVENTS),
             "recorded_rooms": history.store.recorded(),
             "stored": history.store.room_stats(),
             "db_path": str(history.store.path),
@@ -485,16 +505,28 @@ def kakao_read_board(room_name: str, tab: str = "공지", max_posts: int = 10, i
 # ---------------------------------------------------------------------------
 
 def _openchat_call(fn, *args, **kwargs) -> Dict:
+    """Run an open chat operation; KakaoTalk's 이용자보호조치 limit comes back as
+    ``error_code: "rate_limited"`` with ``dialog_text`` and ``dialog_closed``."""
     try:
         if not controller.is_kakaotalk_running()["running"]:
             return {"error": "KakaoTalk is not running"}
-        result = fn(*args, **kwargs)
+        before = openchat._kakao_windows()
+        try:
+            result = fn(*args, **kwargs)
+        finally:
+            # The limit dialog can follow any open chat action (join, search, ...)
+            openchat.check_rate_limit(before)
         if result.get("success"):
             result.pop("success")
             return result
         return {"error": result.get("error", "Unknown error")}
+    except openchat.RateLimited as e:
+        return {"error_code": "rate_limited", "error": str(e),
+                "dialog_text": e.dialog_text, "dialog_closed": e.dialog_closed}
     except openchat.UIError as e:
-        return {"error": str(e)}
+        code = getattr(e, "error_code", None)
+        extra = getattr(e, "extra", {})
+        return {"error_code": code, "error": str(e), **extra} if code else {"error": str(e)}
     except Exception as e:
         return {"error": f"{fn.__name__} failed: {e}"}
 
@@ -548,6 +580,16 @@ def kakao_openchat_join(
         accept_safebot: Rooms with SafeBot ask to agree to 세이프봇 적용 동의
             (messages may be hidden under Kakao's policy). Only set True when
             the user agreed; otherwise it is declined like accept_community.
+
+    When KakaoTalk limits joining (이용자보호조치: too many rooms joined in a
+    short time) the result is {"error_code": "rate_limited", "error",
+    "dialog_text", "dialog_closed"}; wait before trying again. The other open
+    chat tools report the same way if the dialog appears.
+
+    Rooms that allow only the KakaoTalk profile ("기본프로필만 참여 허용") ignore
+    a nickname / random profile; such a join is cancelled with
+    {"error_code": "kakao_profile_only"} instead of revealing the KakaoTalk
+    profile. Retry with profile="kakao" only if the user agrees.
     """
     return _openchat_call(
         openchat.join_openchat, query, title=title, index=index, profile=profile, passcode=passcode,
@@ -592,10 +634,46 @@ def kakao_leave_room(room_name: str, confirm: bool = False) -> Dict:
     Args:
         room_name: Exact title of the chat room window.
         confirm: Must be true to actually leave (safety guard).
+
+    A window left over from a join that never completed (the room is not
+    in the chat list; its menu is empty) is just closed: was_member=false.
     """
     if not confirm:
         return {"error": f"Refusing to leave '{room_name}' without confirm=true"}
     return _openchat_call(openchat.leave_room, room_name)
+
+
+@optional_tool(ENABLE_OPENCHAT_DIRECT)
+@guard(SEND)
+@ui_exclusive
+def kakao_open_openchat_direct(room_name: str, nickname: str) -> Dict:
+    """Open the 1:1 chat with a participant of an open chat room: finds their
+    nickname in the room's messages (scrolling up), opens their profile and
+    presses "1:1오픈채팅". Returns the 1:1 window title in `room_name`, usable with
+    kakao_send_message. The room window must be open.
+
+    Errors (error_code): direct_not_allowed ("1:1 not allowed in this room":
+    their profile has no 1:1 button; default Kakao Friends profiles have none),
+    ambiguous_nickname (several different people
+    with that nickname; `candidates` = how many), nickname_not_found (no
+    message from them in the loaded history), profile_mismatch,
+    ambiguous_chat_window (several windows carry that title), direct_not_confirmed
+    (a window with that title is open but is not shown to be this 1:1).
+    `already_open` is true when their 1:1 window was already open.
+
+    Args:
+        room_name: Exact title of the open chat room window.
+        nickname: The participant's nickname as shown in the room.
+    """
+    return _openchat_call(direct.open_direct, room_name, nickname)
+
+
+@optional_tool(ENABLE_OPENCHAT_DIRECT)
+@guard(SEND)
+@ui_exclusive
+def kakao_send_openchat_direct(room_name: str, nickname: str, text: str) -> Dict:
+    """kakao_open_openchat_direct, then send `text` in that 1:1 chat. Same errors."""
+    return _openchat_call(direct.send_direct, room_name, nickname, text)
 
 
 @app.tool()

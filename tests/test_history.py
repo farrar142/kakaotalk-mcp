@@ -7,11 +7,11 @@ CRLF_SAMPLE = (
     "2026년 10월 28일 수요일\r\n"
     "[봇] [오후 11:59] 어서오세요 \n공지 확인 부탁드려요\r\n"
     "2026년 10월 29일 목요일\r\n"
-    "파라님이 들어왔습니다.\r\n"
-    "[널널K] [오전 12:05] 반가워요\r\n"
-    "[널널K] [오전 12:05] ㅋㅋ\r\n"
-    "[널널K] [오전 12:05] ㅋㅋ\r\n"
-    "[파라] [오후 12:30] 점심!\r\n"
+    "새봄님이 들어왔습니다.\r\n"
+    "[달빛K] [오전 12:05] 반가워요\r\n"
+    "[달빛K] [오전 12:05] ㅋㅋ\r\n"
+    "[달빛K] [오전 12:05] ㅋㅋ\r\n"
+    "[새봄] [오후 12:30] 점심!\r\n"
 )
 
 
@@ -31,7 +31,7 @@ class TestCrlfParsing:
 
     def test_system_lines_are_not_message_text(self):
         parsed = parse_chat_text(CRLF_SAMPLE)
-        assert parsed["system"] == [{"date": "2026-10-29", "text": "파라님이 들어왔습니다."}]
+        assert parsed["system"] == [{"date": "2026-10-29", "text": "새봄님이 들어왔습니다."}]
         assert all("들어왔습니다" not in m["text"] for m in parsed["messages"])
 
     def test_messages_before_first_separator_are_undated(self):
@@ -65,7 +65,7 @@ class TestHistoryStore:
         assert len(store.search("room", date="2026-10-28")) == 1
         assert len(store.search("room", date_from="2026-10-29", date_to="2026-10-29")) == 4
         assert [r["room"] for r in store.search(keyword="점심")] == ["room"]
-        assert len(store.search("room", sender="널널")) == 3
+        assert len(store.search("room", sender="달빛")) == 3
         assert store.search(keyword="%") == []  # LIKE wildcards are literal
 
     def test_recorded_rooms(self, tmp_path):
@@ -138,3 +138,160 @@ class TestCaptureTiming:
         monkeypatch.setattr(history.controller, "search_and_open_room", lambda room: {"success": False})
         r = history.capture("x")
         assert not r["success"] and "could not be opened" in r["error"] and len(logs) == 1
+
+
+class TestCaptureBackgroundFlag:
+    def _capture(self, monkeypatch, tmp_path, read):
+        monkeypatch.setattr(history, "store", _store(tmp_path))
+        monkeypatch.setattr(history.controller, "_log", lambda m: None)
+        monkeypatch.setattr(history.controller, "find_chat_window", lambda room: object())
+        monkeypatch.setattr(history.controller, "read_chat_messages", lambda room: read)
+        return history.capture("a")
+
+    def test_background_copy(self, monkeypatch, tmp_path):
+        r = self._capture(monkeypatch, tmp_path, {"success": True, "raw_text": CRLF_SAMPLE, "background": True})
+        assert r["success"] and r["background"] is True
+
+    def test_foreground_fallback(self, monkeypatch, tmp_path):
+        r = self._capture(monkeypatch, tmp_path, {"success": True, "raw_text": CRLF_SAMPLE})
+        assert r["success"] and r["background"] is False
+
+    def test_failed_read_counts_as_failed_copy(self, monkeypatch, tmp_path):
+        r = self._capture(monkeypatch, tmp_path, {"success": False, "error": "x", "raw_text": ""})
+        assert not r["success"] and r["background"] is False
+
+    def test_unopenable_room_has_no_flag(self, monkeypatch):
+        monkeypatch.setattr(history.controller, "_log", lambda m: None)
+        monkeypatch.setattr(history.controller, "find_chat_window", lambda room: None)
+        monkeypatch.setattr(history.controller, "search_and_open_room", lambda room: {"success": False})
+        assert "background" not in history.capture("x")
+
+
+class TestCopyHealth:
+    def _health(self, tmp_path, monkeypatch, now=100000.0):
+        exits, logs = [], []
+        monkeypatch.setattr(history.controller, "_log", logs.append)
+        clock = {"t": now}
+        h = history.CopyHealth(marker=tmp_path / "self_restart.txt", exit_fn=exits.append, now=lambda: clock["t"])
+        return h, exits, logs, clock
+
+    def _fail(self, h, rooms, times):
+        for i in range(times):
+            h.record(rooms[i % len(rooms)], False)
+
+    def test_restarts_after_failures_in_several_rooms(self, tmp_path, monkeypatch):
+        h, exits, logs, _ = self._health(tmp_path, monkeypatch)
+        self._fail(h, ["a", "b", "c"], history.SELF_RESTART_FAILS - 1)
+        assert exits == []
+        h.record("a", False)
+        assert exits == [history.SELF_RESTART_EXIT_CODE]
+        assert (tmp_path / "self_restart.txt").read_text(encoding="utf-8").strip() == "100000"
+
+    def test_one_room_failing_is_not_enough(self, tmp_path, monkeypatch):
+        h, exits, _, _ = self._health(tmp_path, monkeypatch)
+        self._fail(h, ["a"], history.SELF_RESTART_FAILS * 3)
+        assert exits == []
+
+    def test_a_background_success_resets(self, tmp_path, monkeypatch):
+        h, exits, _, _ = self._health(tmp_path, monkeypatch)
+        self._fail(h, ["a", "b", "c"], history.SELF_RESTART_FAILS - 1)
+        h.record("b", True)
+        self._fail(h, ["a", "b", "c"], history.SELF_RESTART_FAILS - 1)
+        assert exits == []
+
+    def test_no_copy_tried_is_ignored(self, tmp_path, monkeypatch):
+        h, exits, _, _ = self._health(tmp_path, monkeypatch)
+        self._fail(h, ["a", "b", "c"], history.SELF_RESTART_FAILS - 1)
+        h.record("d", None)
+        h.record("a", False)
+        assert exits == [history.SELF_RESTART_EXIT_CODE]
+
+    def test_no_second_restart_within_the_gap(self, tmp_path, monkeypatch):
+        h, exits, logs, clock = self._health(tmp_path, monkeypatch)
+        (tmp_path / "self_restart.txt").write_text(f"{clock['t'] - 60:.0f}\n", encoding="utf-8")
+        self._fail(h, ["a", "b", "c"], history.SELF_RESTART_FAILS * 2)
+        assert exits == []
+        assert sum("not restarting" in m for m in logs) == 1
+        clock["t"] += history.SELF_RESTART_MIN_GAP_SEC
+        h.record("a", False)
+        assert exits == [history.SELF_RESTART_EXIT_CODE]
+
+    def test_unreadable_marker_allows_restart(self, tmp_path, monkeypatch):
+        h, exits, _, _ = self._health(tmp_path, monkeypatch)
+        (tmp_path / "self_restart.txt").write_text("garbage", encoding="utf-8")
+        self._fail(h, ["a", "b", "c"], history.SELF_RESTART_FAILS)
+        assert exits == [history.SELF_RESTART_EXIT_CODE]
+
+    def test_recorder_reports_each_capture(self, tmp_path, monkeypatch):
+        seen = []
+        monkeypatch.setattr(history, "watchdog", FakeWatchdog())
+
+        class Health:
+            def record(self, room, background):
+                seen.append((room, background))
+                rec._stop.set()
+
+        st = _store(tmp_path)
+        st.set_recorded("a", 10)
+        rec = history.HistoryRecorder(st, health=Health())
+        monkeypatch.setattr(history, "TICK_SEC", 0.01)
+        monkeypatch.setattr(history.controller, "_log", lambda m: None)
+        monkeypatch.setattr(history, "capture", lambda room: {"success": True, "new": 0, "background": False})
+        rec._loop()
+        assert seen == [("a", False)]
+
+
+class FakeWatchdog:
+    def __init__(self, event=None, trouble=False):
+        self.event, self.trouble = event, trouble
+
+    def check(self, rooms):
+        return self.event
+
+
+class TestCopyHealthWithWatchdog:
+    def _run(self, tmp_path, monkeypatch, wd):
+        calls = []
+
+        class Health:
+            def reset(self):
+                calls.append("reset")
+
+            def record(self, room, background):
+                calls.append(background)
+                rec._stop.set()
+
+        st = _store(tmp_path)
+        st.set_recorded("a", 10)
+        rec = history.HistoryRecorder(st, health=Health())
+        monkeypatch.setattr(history, "TICK_SEC", 0.01)
+        monkeypatch.setattr(history, "watchdog", wd)
+        monkeypatch.setattr(history.controller, "_log", lambda m: None)
+        monkeypatch.setattr(history, "capture", lambda room: {"success": True, "new": 0, "background": False})
+        rec._loop()
+        return calls
+
+    def test_failed_copy_counts_while_kakaotalk_is_fine(self, tmp_path, monkeypatch):
+        assert self._run(tmp_path, monkeypatch, FakeWatchdog()) == [False]
+
+    def test_not_counted_while_kakaotalk_is_in_trouble(self, tmp_path, monkeypatch):
+        assert self._run(tmp_path, monkeypatch, FakeWatchdog(trouble=True)) == ["reset", None]
+
+    def test_watchdog_recovery_resets_the_count(self, tmp_path, monkeypatch):
+        assert self._run(tmp_path, monkeypatch, FakeWatchdog(event={"success": True})) == ["reset", None]
+
+    def test_a_failing_watchdog_does_not_block_the_count(self, tmp_path, monkeypatch):
+        class Broken(FakeWatchdog):
+            def check(self, rooms):
+                raise RuntimeError("x")
+        assert self._run(tmp_path, monkeypatch, Broken()) == [False]
+
+    def test_reset(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(history.controller, "_log", lambda m: None)
+        exits = []
+        h = history.CopyHealth(marker=tmp_path / "m.txt", exit_fn=exits.append, now=lambda: 100000.0)
+        for i in range(history.SELF_RESTART_FAILS - 1):
+            h.record("abc"[i % 3], False)
+        h.reset()
+        h.record("a", False)
+        assert exits == []

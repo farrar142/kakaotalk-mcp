@@ -184,10 +184,12 @@ SDK가 1차 검증(client_id, redirect_uri, `response_type=code`, `code_challeng
 
 | 스코프 | 도구 |
 |---|---|
-| `kakao.read` | `kakao_health_check`, `kakao_list_open_rooms`, `kakao_read_messages`, `kakao_extract_links`, `kakao_download_images`, `kakao_openchat_search`, `kakao_get_room_link`, `kakao_get_monitor_events` |
-| `kakao.send` | `kakao_open_room`, `kakao_send_message`, `kakao_send_bulk`, `kakao_send_mention`, `kakao_send_image`, `kakao_start_monitor`, `kakao_stop_monitor` |
+| `kakao.read` | `kakao_health_check`, `kakao_list_open_rooms`, `kakao_read_messages`, `kakao_extract_links`, `kakao_download_images`, `kakao_openchat_search`, `kakao_get_room_link`, `kakao_get_monitor_events`, `kakao_history_status`, `kakao_history_search`, `kakao_read_board` |
+| `kakao.send` | `kakao_open_room`, `kakao_send_message`, `kakao_send_bulk`¹, `kakao_send_mention`, `kakao_send_image`, `kakao_start_monitor`, `kakao_stop_monitor`, `kakao_history_record`, `kakao_history_stop`, `kakao_open_openchat_direct`¹, `kakao_send_openchat_direct`¹ |
 | `kakao.manage` | `kakao_openchat_join`, `kakao_openchat_create`, `kakao_leave_room` |
 | `offline_access` | 리프레시 토큰 발급 |
+
+¹ 환경 변수로 켠 경우에만 등록됩니다 ([README](../README.md#켜야-나오는-도구)).
 
 - `AuthSettings.required_scopes = ["kakao.read"]`: 모든 `/mcp` 요청의 최소 조건입니다. SDK는 이 값을 보호 리소스 메타데이터의 `scopes_supported`로도 쓰므로, Claude는 `kakao.read`(와 `offline_access`)만 **요청**합니다.
 - 실제로 **부여**할 스코프는 소유자가 동의 화면에서 체크박스로 고릅니다(기본: 셋 다 체크). OAuth는 요청과 다른 스코프를 부여할 수 있고, 토큰 응답의 `scope`에 실제 부여 값을 돌려줍니다 (RFC 6749 §3.3). 예를 들어 휴대폰 Claude에는 `kakao.read`만 줄 수 있습니다.
@@ -195,6 +197,8 @@ SDK가 1차 검증(client_id, redirect_uri, `response_type=code`, `code_challeng
 - `kakao.send`·`kakao.manage`는 도구마다 데코레이터로 검사합니다 (`get_access_token().scopes`). 권한이 없으면 도구 결과로 `{"error": "insufficient_scope: kakao.manage"}`를 돌려줍니다.
 
 ### 4.6 개인 액세스 토큰 (Claude Code, 스크립트용)
+
+`public_url` 이 `http://` 주소(localhost 제외)면 OAuth 를 켜지 않고 이 토큰만 검사합니다. 내부망 전용입니다.
 
 Claude Code도 OAuth를 지원하지만, 브라우저 없는 환경이나 스크립트를 위해 PAT를 둡니다.
 

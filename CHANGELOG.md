@@ -7,20 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `kakao_send_bulk`, `kakao_open_openchat_direct`, `kakao_send_openchat_direct` 는 기본으로 도구 목록에 없다. 쓰던 설치는 `KAKAO_MCP_ENABLE_BULK_SEND=1` / `KAKAO_MCP_ENABLE_OPENCHAT_DIRECT=1` 을 두고 서버를 다시 띄운다
+
+### Fixed
+- `auth init --public-url http://<주소>:8765` 로 설정하면 서버가 `Issuer URL must be HTTPS` 로 뜨지 않던 문제. `http://` 주소(localhost 제외)에서는 토큰(`token create`)만 검사하고 OAuth 엔드포인트와 로그인 화면은 열지 않는다
+- `kakao_send_mention`이 한/영 상태가 영문이면 한글 이름을 자판 글자로 입력하던 문제(홍길동 → `ghdrlfehd`). 이름을 가상 키 대신 유니코드 문자(`SendInput` `KEYEVENTF_UNICODE`)로 입력한다 — IME 상태와 무관, 영문·숫자·이모지 섞인 이름도 됨
+- `kakao_send_mention`이 멘션이 안 걸려도 성공을 돌려주던 문제. 멘션 목록(방 소유의 제목 없는 252px 창, 줄 높이 52px)의 줄 수를 세어 정확히 1명일 때만 고르고, 0명이면 `mention_not_found`, 2명 이상이면 `ambiguous_mention`(+`candidates`, 목록은 최대 5줄까지 보여 '5'는 5명 이상), 고른 뒤 멘션으로 바뀌지 않으면 `mention_not_selected`로 실패. 실패하면 입력창을 비운다
+- 카톡이 다른 탭(재시작 직후의 친구 탭 등)에 있으면 방 검색이 채팅 목록을 못 찾아 방을 열지 못하던 문제 — 채팅 탭을 먼저 누른다
+- 입력창을 `WM_CLEAR`로 비우면 멘션 목록이 열린 채 남아 다음 입력·Enter를 가로채던 문제 — Ctrl+A, Delete 키 입력으로 비운다
+
 ### Added
+- `kakao_open_openchat_direct(room_name, nickname)` / `kakao_send_openchat_direct(room_name, nickname, text)` — 오픈채팅방 참여자 프로필에서 「1:1오픈채팅」을 눌러 열고(보내기까지). 프로필에 그 단추가 없으면 `error_code: "direct_not_allowed"`, 같은 닉네임의 다른 사람이 여럿이면 `ambiguous_nickname`(`candidates`)
+- 카톡 감시(watchdog): 대화 기록이 도는 동안 주기마다 CrashReporter.exe, 카톡 프로세스 없음·바뀜(pid·시작 시각), 응답 없음(`IsHungAppWindow`)을 확인한다. 문제가 보이면 크래시 보고 창을 닫고, 멈춘 카톡(크래시 보고보다 먼저 시작된 것, 또는 3분 넘게 응답 없음)을 끝내고, 아무도 다시 켜지 않으면 실행하고, 메인 창을 띄운 뒤 기록 중인 방을 하나씩 간격을 두고 다시 열어 창 제목으로 확인한다. 사건은 `kakao_history_status`의 `watchdog_events`(detected_at, reasons, actions, rooms_reopened/rooms_failed, finished_at, success)에 남는다. 복구가 실패하면 2분 뒤 다시 시도
 - 대화 기록 DB (SQLite, `history.db`): `kakao_history_record` / `kakao_history_stop` / `kakao_history_status` / `kakao_history_search`
   - 방별 주기 수집(최소 10초), 기록 대상은 DB에 남아 서버 재시작 후 이어서 수집
   - 날짜·기간·키워드·보낸 사람·최근 N건 검색
   - `kakao_read_messages`와 키워드 모니터가 읽은 메시지도 저장
 - `kakao_read_board` — 톡게시판(공지 / 일정 / 투표 / 퀴즈) 글 목록과 본문 읽기
+- 오픈채팅 도구가 카카오 「이용자보호조치」(짧은 시간에 여러 방 참여) 제한 창을 따로 알려 줌: `error_code: "rate_limited"`, `dialog_text`, `dialog_closed`. 창은 「닫기」로 닫음
+- 오픈채팅 참여 중 아직 OCR로 읽는 창(커뮤니티 동의·세이프봇·이용자보호조치·참여 코드·예상 밖 창)이 뜨면 크기와 버튼 줄 그림을 `%LOCALAPPDATA%\kakaotalk-mcp\dialogs`에 남김(종류·크기마다 한 번, 외부 전송 없음)
+- 백그라운드 읽기: 메시지 읽기가 채팅방 창을 앞으로 가져오지 않는다(최소화된 창도 읽음)
+  - Ctrl+A/C를 메시지 목록에 `PostMessage`로 직접 보내고, Ctrl은 카카오톡 입력 스레드의 키보드 상태로 눌러 둔다
+  - 정해진 대기 대신 클립보드 시퀀스 번호가 바뀌는 순간 읽는다
+  - 읽은 뒤 클립보드를 원래대로(글 외 형식 포함) 되돌린다
+  - 실패하면 예전의 포그라운드 복사로 넘어간다. `config.BACKGROUND_READ`로 끌 수 있다
+  - 녹화 중 백그라운드 복사가 연달아(6번, 3개 방 이상) 실패하면 서버가 스스로 끝나고(종료 코드 3) 감독 프로세스가 다시 띄운다. 다시 띄우면 복사가 살아났기 때문. 한 시간에 한 번까지만(`self_restart.txt`), 그 사이 실패는 로그만 남긴다. 카톡 감시가 카톡이 죽었거나·없거나·다시 시작됐거나·응답 없음을 보는 동안에는 세지 않는다(카톡 쪽 문제는 감시가 맡는다)
+- OCR 화면 찍기(`ocr.grab_window`)가 `PrintWindow`로 창을 직접 그려 받는다 — 다른 창에 가려져 있어도 찍힘(최소화된 창은 예전처럼 화면 픽셀)
+- 톡게시판 읽기(`kakao_read_board`)가 창을 앞으로 가져오지 않는다 — 클릭·휠을 창에 직접 보내고(`PostMessage`), 메뉴의 '톡게시판'은 고정 위치로, 상세보기 판단은 자식 창으로 한다(OCR 2곳 제거)
+- 방 위에 남은 링크 확인창을 OCR 없이 창 모양(제목 없음·방 소유·약 261x180, 배율 환산)과 '주의' 템플릿으로 알아보고 `WM_CLOSE`(=취소)로 닫는다 — 창을 앞으로 가져오지 않음. `LinkGuard`가 닫는 카톡 대화상자도 `WM_CLOSE`로
+- 템플릿 매칭(`templates.py`, `scripts/capture_template.py`): 100% 기준 이미지를 창의 고정 위치와 비교, 배율·몇 px 어긋남 허용
+- 화면 배율 보정(`screen.dpi_scale` / `px`): 고정 좌표를 창의 DPI에 맞춰 환산
+- 메뉴 키보드 선택(`screen.menu_select`): ↓를 보내며 강조된 줄을 확인하고 목표 줄일 때만 Enter. 톡게시판 열기가 클릭 대신 이것을 씀(클릭은 가끔 무시됐음)
+- 방 메뉴 배치표(`config.ROOM_MENU_LAYOUTS`, `screen.room_menu_select`): 메뉴 크기로 배치를 고르고, '채팅방 나가기'는 글자 템플릿으로 확인한 줄만 고른다(오픈채팅 참여자 메뉴는 방장의 '나가기' 자리에 '신고하고 나가기'가 있음). 모르는 메뉴는 쓰지 않음
+- 오픈채팅 만들기: '+ 만들기'·주제 칩·옵션·'확인'을 템플릿으로 화면을 확인한 뒤 고정 위치에 게시된 클릭으로(화면이 다르면 예전처럼 OCR). '확인'은 응답이 보이면 다시 누르지 않음
+- `kakao_get_room_link`, `kakao_leave_room`이 방을 앞으로 가져오지 않는다: 메뉴는 ↓키로, 오픈채팅 나가기 확인(방장 체크박스 포함)은 고정 위치에 게시된 클릭으로
 - `kakao_openchat_join`의 `accept_safebot` — "세이프봇 적용 동의" 창을 "동의하고 참여"로 넘김 (기본은 "취소" 후 중단)
 
 ### Changed
+- `kakao_leave_room`이 참여가 끝나지 않은 방(채팅 목록에 없고 ≡ 메뉴가 빈 방)에서 `Invalid width or height`로 실패하던 문제: 창만 닫고 `was_member: false`로 알려 줌. 일반 퇴장은 `was_member: true`. `kakao_get_room_link`도 같은 경우 원인을 알려 줌
 - 메시지에 `date`(YYYY-MM-DD)와 `time24`(HH:MM) 추가. 카카오톡 26.x 복사 형식(레코드는 CRLF, 메시지 안 줄바꿈은 LF)을 구분해
   입장/퇴장 같은 시스템 줄이 앞 메시지 본문에 붙지 않고 `system`으로 분리됨
 - 모든 UI 조작 도구와 백그라운드 수집이 하나의 잠금(`UI_LOCK`)을 공유
 
 ### Fixed
+- 「기본프로필만 참여 허용」 오픈채팅에 닉네임·랜덤 프로필로 참여하면 닉네임이 무시되고 카카오톡 프로필로 조용히 참여되던 문제: 프로필 선택이 없는 프로필 설정 창(300x251)이면 취소하고 `error_code: "kakao_profile_only"`로 알림(다른 PC의 세션이 발견)
 - 다른 방의 대화가 엉뚱한 방 이름으로 저장되던 문제: 클립보드와 포커스는 프로세스 사이에 공유되는데 UI 잠금은 프로세스 안에서만
   걸려, 다른 프로세스가 동시에 대화를 복사하면 섞였음
   - UI 잠금에 이름 있는 뮤텍스(`Local\kakaotalk-mcp-ui`)를 더해 다른 서버/스크립트와도 순서대로 실행

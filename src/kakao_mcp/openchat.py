@@ -14,8 +14,13 @@ Flows were mapped against KakaoTalk PC 26.9 (Windows, 100% display scale):
   show a modal "커뮤니티 시작하기" consent dialog over the preview (messages
   are public and searchable, kept 90 days; "동의" / "취소"). Rooms with
   SafeBot show an untitled "세이프봇 적용 동의" dialog ("동의하고 참여" / "취소").
+- Joining many rooms in a short time gets the account limited: an untitled
+  "이용자보호조치로 인해 빠른 시간 내에 다수의 오픈채팅방에 참여할 수 없도록
+  제한되었습니다. 잠시 후 다시 시도해 주세요." dialog ("닫기" / "자세히 보기").
 - A chat room window's ≡ menu is an ``EVA_Menu`` popup with "채팅방 URL 복사",
   "채팅방 나가기", ...; leaving asks for confirmation ("나가기" / "취소").
+- A room window left over from a join that never completed (the room is not
+  in the chat list) opens its ≡ menu as an empty, zero-size ``EVA_Menu``.
 - "+ 만들기" opens "오픈채팅 만들기" with a name ``Edit``, a description
   ``RICHEDIT50W``, topic chips and participation options.
 
@@ -24,6 +29,7 @@ target window to the foreground and aborts if that fails, so a stray click
 never lands in another application.
 """
 import ctypes
+import ctypes.wintypes
 import re
 import time
 from typing import Callable, Dict, List, Optional, Set
@@ -32,8 +38,10 @@ import win32api
 import win32clipboard
 import win32gui
 import win32process
+from PIL import ImageChops
 
-from . import config, controller, ocr
+from . import config, controller, ocr, templates
+from .screen import dpi_scale, px, room_menu_select
 
 _user32 = ctypes.windll.user32
 
@@ -49,6 +57,12 @@ GA_ROOT = 2
 GW_OWNER = 4
 WM_CLOSE = 0x0010
 WM_GETTEXT = 0x000D
+WM_MOUSEMOVE = 0x0200
+WM_LBUTTONDOWN = 0x0201
+WM_LBUTTONUP = 0x0202
+WM_LBUTTONDBLCLK = 0x0203
+WM_MOUSEWHEEL = 0x020A
+MK_LBUTTON = 0x0001
 
 CREATED_DIALOG_TITLE = "오픈채팅방을 만들었습니다."
 COMMUNITY_DIALOG_TITLE = "커뮤니티 시작하기"
@@ -60,6 +74,87 @@ SEPARATOR_RGB = (237, 237, 237)
 
 class UIError(Exception):
     """A KakaoTalk UI step failed (window missing, unexpected dialog, ...)."""
+
+
+class KakaoProfileOnly(UIError):
+    """The room accepts only the KakaoTalk profile; a random/nickname join was refused."""
+    error_code = "kakao_profile_only"
+
+
+class EmptyRoomMenu(UIError):
+    """The room's ≡ menu opened with no items: KakaoTalk does not count us as a member."""
+
+
+class RateLimited(UIError):
+    """KakaoTalk's 이용자보호조치 dialog: too many open chats joined in a short time."""
+
+    def __init__(self, dialog_text: str, dialog_closed: bool):
+        super().__init__("KakaoTalk limited joining open chats for now (이용자보호조치: too many rooms "
+                         f"joined in a short time); try again later. Dialog: {dialog_text}")
+        self.dialog_text = dialog_text
+        self.dialog_closed = dialog_closed
+
+
+# OCR garbles this dialog ("이용자보호조지로", "으픈재팅방"), so it is recognised
+# by fragments; two of them must be present
+RATE_LIMIT_MARKERS = ("보호조", "제한", "잠시후", "다수의", "빠른시간")
+
+
+def is_rate_limit_text(text: str) -> bool:
+    t = ocr.normalize(text)
+    return sum(ocr.normalize(m) in t for m in RATE_LIMIT_MARKERS) >= 2
+
+
+def _close_rate_limit(dialog: int, text: str) -> "RateLimited":
+    """Press "닫기" on the 이용자보호조치 dialog (WM_CLOSE if that fails)."""
+    try:
+        _answer_dialog(dialog, "닫기")
+    except Exception:
+        if _is_open(dialog):
+            win32gui.PostMessage(dialog, WM_CLOSE, 0, 0)
+            _wait_for(lambda: None if _is_open(dialog) else True, 2)
+    return RateLimited(text, dialog_closed=not _is_open(dialog))
+
+
+def _capture_dialog(hwnd: int, kind: str):
+    """Keep the size and the button band of a dialog still handled with OCR (see
+    ``config.DIALOG_CAPTURE_BAND``). Never raises; skips kinds+sizes already kept."""
+    try:
+        import json
+        from .auth.config import DATA_DIR
+        w, h = _size(hwnd)
+        scale = dpi_scale(hwnd)
+        folder = DATA_DIR / "dialogs"
+        png = folder / f"{kind}_{w}x{h}.png"
+        if png.exists():
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        band = round(config.DIALOG_CAPTURE_BAND * scale)
+        shot = ocr.grab_window(hwnd)
+        shot.crop((0, max(0, shot.height - band), shot.width, shot.height)).convert("L").save(png)
+        entry = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": kind, "size": [w, h],
+                 "scale": scale, "class": win32gui.GetClassName(hwnd),
+                 "titled": bool(win32gui.GetWindowText(hwnd)),
+                 "children": [win32gui.GetClassName(c) for c in _children(hwnd, direct=False)],
+                 "png": png.name}
+        with open(folder / "index.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def check_rate_limit(before: Set[int]):
+    """Raise RateLimited if an 이용자보호조치 dialog appeared since ``before`` (closing it)."""
+    for h in _kakao_windows() - before:
+        if win32gui.GetWindowText(h) or win32gui.GetClassName(h) != config.KAKAO_CHAT_WINDOW_CLASS:
+            continue
+        w, h_ = _size(h)
+        if h_ > 400 or w > 500:
+            continue
+        text = _ocr_text(h)
+        if is_rate_limit_text(text):
+            _capture_dialog(h, "rate_limit")
+            raise _close_rate_limit(h, text)
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +250,57 @@ def _click(hwnd: int, x: float, y: float, double: bool = False, focus: bool = Tr
     time.sleep(0.4)
 
 
+def _child_at(hwnd: int, sx: int, sy: int) -> int:
+    """Deepest visible, enabled child window of ``hwnd`` under screen point (sx, sy)."""
+    while True:
+        cx, cy = win32gui.ScreenToClient(hwnd, (sx, sy))
+        child = _user32.ChildWindowFromPointEx(hwnd, ctypes.wintypes.POINT(cx, cy), 0x7)
+        if not child or child == hwnd:
+            return hwnd
+        hwnd = child
+
+
+def _post_mouse(target: int, msg: int, wparam: int, sx: int, sy: int):
+    cx, cy = win32gui.ScreenToClient(target, (sx, sy))
+    _user32.PostMessageW(target, msg, wparam, ctypes.c_ssize_t((cy << 16) | (cx & 0xFFFF)))
+
+
+def _post_click(hwnd: int, x: float, y: float, double: bool = False):
+    """Click at window-relative (x, y) by posting mouse messages to the window under it.
+
+    No focus, no foreground, the mouse cursor stays put. KakaoTalk now and then
+    ignores such a click (e.g. right after a menu closed), so callers check the
+    result and click again.
+    """
+    left, top, _, _ = win32gui.GetWindowRect(hwnd)
+    sx, sy = int(left + x), int(top + y)
+    target = _child_at(hwnd, sx, sy)
+    _post_mouse(target, WM_MOUSEMOVE, 0, sx, sy)
+    time.sleep(0.15)
+    _post_mouse(target, WM_LBUTTONDOWN, MK_LBUTTON, sx, sy)
+    time.sleep(0.08)
+    _post_mouse(target, WM_LBUTTONUP, 0, sx, sy)
+    if double:
+        time.sleep(0.05)
+        _post_mouse(target, WM_LBUTTONDBLCLK, MK_LBUTTON, sx, sy)
+        time.sleep(0.05)
+        _post_mouse(target, WM_LBUTTONUP, 0, sx, sy)
+    time.sleep(0.4)
+
+
+def _post_wheel(hwnd: int, x: float, y: float, notches: int):
+    """Mouse-wheel messages (positive = down) to the window under window-relative (x, y)."""
+    left, top, _, _ = win32gui.GetWindowRect(hwnd)
+    sx, sy = int(left + x), int(top + y)
+    target = _child_at(hwnd, sx, sy)
+    delta = (-120 if notches > 0 else 120) & 0xFFFF
+    for _ in range(abs(notches)):
+        # WM_MOUSEWHEEL carries screen coordinates
+        _user32.PostMessageW(target, WM_MOUSEWHEEL, delta << 16, ctypes.c_ssize_t((sy << 16) | (sx & 0xFFFF)))
+        time.sleep(0.05)
+    time.sleep(0.5)
+
+
 def _wheel(hwnd: int, x: float, y: float, notches: int):
     """Scroll with the mouse wheel over a window-relative point (positive = down)."""
     _focus(hwnd)
@@ -245,7 +391,7 @@ def _ocr_window(hwnd: int, focus: bool = True) -> List[Dict]:
 
 def _ocr_text(hwnd: int) -> str:
     try:
-        return " / ".join(ln["text"] for ln in _ocr_window(hwnd))
+        return " / ".join(ln["text"] for ln in _ocr_window(hwnd, focus=False))
     except Exception as e:  # diagnostics only
         return f"<ocr failed: {e}>"
 
@@ -283,9 +429,9 @@ def open_openchat_window() -> int:
 
     main = _main_hwnd()
     before = _kakao_windows()
-    _click(main, *config.MAIN_CHAT_TAB_POS)  # chat tab — the open-chat icon lives in its header
+    _click(main, *(px(main, v) for v in config.MAIN_CHAT_TAB_POS))  # chat tab — the open-chat icon lives in its header
     w, _ = _size(main)
-    _click(main, w - config.MAIN_OPENCHAT_ICON_OFFSET[0], config.MAIN_OPENCHAT_ICON_OFFSET[1])
+    _click(main, w - px(main, config.MAIN_OPENCHAT_ICON_OFFSET[0]), px(main, config.MAIN_OPENCHAT_ICON_OFFSET[1]))
     hwnd = _wait_new_window(before, _is_openchat_window, timeout=5)
     if not hwnd:
         raise UIError("Open chat window did not appear")
@@ -316,7 +462,7 @@ def _result_list(oc_hwnd: int) -> Optional[int]:
 def _go_home(oc_hwnd: int):
     """Return the open chat window to its home view (back arrow in search view)."""
     if _result_list(oc_hwnd):
-        _click(oc_hwnd, *config.OPENCHAT_BACK_POS)
+        _click(oc_hwnd, *(px(oc_hwnd, v) for v in config.OPENCHAT_BACK_POS))
         time.sleep(0.5)
 
 
@@ -345,10 +491,10 @@ def _split_items(img) -> List[tuple]:
     return [(a, b) for a, b in zip(bounds, bounds[1:]) if b - a > 40]
 
 
-def _parse_item(img, top: int, bottom: int) -> Optional[Dict]:
+def _parse_item(img, top: int, bottom: int, scale: float = 1.0) -> Optional[Dict]:
     """OCR one result row: title (dark text), description, member count/activity."""
     w, _ = img.size
-    crop = img.crop((0, top, w - config.OPENCHAT_THUMB_WIDTH, bottom))
+    crop = img.crop((0, top, w - config.OPENCHAT_THUMB_WIDTH * scale, bottom))
     lines = ocr.recognize(crop, scale=config.OPENCHAT_OCR_SCALE)
     if not lines:
         return None
@@ -391,7 +537,7 @@ def _visible_results(oc_hwnd: int, at_top: bool = False) -> List[Dict]:
     img = ocr.grab_window(lst)
     items = []
     for top, bottom in _split_items(img):
-        item = _parse_item(img, top, bottom)
+        item = _parse_item(img, top, bottom, dpi_scale(lst))
         if item and item["title"] and ocr.similarity(item["title"], NO_RESULTS_TEXT) < 0.8:
             item["complete"] = item["complete"] and (item["top"] > 0 or at_top)
             item["list_hwnd"] = lst
@@ -512,7 +658,7 @@ def join_openchat(query: str, title: Optional[str] = None, index: int = 0,
 
     before = _kakao_windows()
     _focus(oc)
-    _click(lst, config.OPENCHAT_ITEM_CLICK_X, item["y_center"], double=True, focus=False)
+    _click(lst, px(lst, config.OPENCHAT_ITEM_CLICK_X), item["y_center"], double=True, focus=False)
     preview = _wait_new_window(before, _is_preview_window, timeout=5)
     if not preview:
         room = _find_titled_window(room_title, set())
@@ -522,7 +668,7 @@ def join_openchat(query: str, title: Optional[str] = None, index: int = 0,
     time.sleep(0.6)
 
     pw, ph = _size(preview)
-    btn_y = ph - config.OPENCHAT_PREVIEW_BUTTON_FROM_BOTTOM
+    btn_y = ph - px(preview, config.OPENCHAT_PREVIEW_BUTTON_FROM_BOTTOM)
 
     before = _kakao_windows()
     _click(preview, pw / 2, btn_y)
@@ -561,6 +707,7 @@ def _answer_join_dialogs(preview: int, before: Set[int], handled: Set[int], room
                 handled.add(dialog)
             elif dtitle == COMMUNITY_DIALOG_TITLE:
                 time.sleep(0.4)
+                _capture_dialog(dialog, "community")
                 _answer_dialog(dialog, "동의" if accept_community else "취소")
                 handled.add(dialog)
                 if not accept_community:
@@ -568,13 +715,18 @@ def _answer_join_dialogs(preview: int, before: Set[int], handled: Set[int], room
                     return _decline(room_title, f"{COMMUNITY_DIALOG_TITLE} (messages are public and "
                                                 "searchable, kept 90 days)", "accept_community")
             elif dtitle and ocr.similarity(dtitle, room_title) < 0.75 and _owner(dialog) == preview:
+                _capture_dialog(dialog, "unexpected_titled")
                 raise UIError(f"Unexpected dialog '{dtitle}' while joining: {_ocr_text(dialog)}")
             elif dtitle:
                 continue  # a titled window: possibly the room, checked below
             else:
                 time.sleep(0.4)
                 text = _ocr_text(dialog)
+                if is_rate_limit_text(text):
+                    _capture_dialog(dialog, "rate_limit")
+                    raise _close_rate_limit(dialog, text)
                 if ocr.normalize("세이프봇") in ocr.normalize(text):
+                    _capture_dialog(dialog, "safebot")
                     _answer_dialog(dialog, "동의하고 참여" if accept_safebot else "취소")
                     handled.add(dialog)
                     if not accept_safebot:
@@ -582,6 +734,7 @@ def _answer_join_dialogs(preview: int, before: Set[int], handled: Set[int], room
                         return _decline(room_title, f"{SAFEBOT_DIALOG_TEXT} (SafeBot may hide messages "
                                                     "under Kakao's policy)", "accept_safebot")
                 elif "코드" in text and passcode and not passcode_sent:
+                    _capture_dialog(dialog, "passcode")
                     edits = [c for c in _children(dialog, direct=False)
                              if win32gui.GetClassName(c) == "Edit"]
                     if not edits:
@@ -592,6 +745,7 @@ def _answer_join_dialogs(preview: int, before: Set[int], handled: Set[int], room
                     passcode_sent = True
                     handled.add(dialog)
                 else:
+                    _capture_dialog(dialog, "unexpected")
                     raise UIError(f"Unexpected dialog while joining: {text}")
         room = _find_titled_window(room_title, {preview})
         if room and not preview_open and _user32.GetForegroundWindow() == room:
@@ -658,10 +812,25 @@ def _joined(room: int, already: bool) -> Dict:
     }
 
 
+def _has_profile_choice(dialog: int) -> bool:
+    w, h = (v / dpi_scale(dialog) for v in _size(dialog))
+    cw, ch = config.PROFILE_DIALOG_WITH_CHOICE
+    tol = config.PROFILE_DIALOG_SIZE_TOLERANCE
+    return abs(w - cw) <= tol and abs(h - ch) <= tol
+
+
 def _confirm_profile(dialog: int, profile: str, nickname: Optional[str] = None):
     w, h = _size(dialog)
+    if profile == "random" and not _has_profile_choice(dialog):
+        # Confirming would join with the real KakaoTalk profile; cancel instead
+        win32gui.PostMessage(dialog, WM_CLOSE, 0, 0)
+        _wait_for(lambda: None if _is_open(dialog) else True, 2)
+        raise KakaoProfileOnly(
+            f"This room allows only the KakaoTalk profile ({w}x{h} 프로필 설정 without the random "
+            "profile choice); not joined, because a random profile / nickname was asked for. "
+            "Join with profile='kakao' only if the user agrees to show their KakaoTalk profile.")
     if profile == "random":
-        _click(dialog, *config.PROFILE_RANDOM_RADIO_POS)
+        _click(dialog, *(px(dialog, v) for v in config.PROFILE_RANDOM_RADIO_POS))
     if nickname:
         # The nickname box is disabled until the random profile is selected
         edit = next((c for c in _children(dialog, direct=False) if win32gui.GetClassName(c) == "Edit"), None)
@@ -670,26 +839,45 @@ def _confirm_profile(dialog: int, profile: str, nickname: Optional[str] = None):
         _set_text(edit, nickname)
         time.sleep(0.2)
         if _get_text(edit) != nickname:
-            _click(dialog, w - config.FORM_CANCEL_FROM_RIGHT, h - config.DIALOG_BUTTON_FROM_BOTTOM)
+            _click(dialog, w - px(dialog, config.FORM_CANCEL_FROM_RIGHT),
+                   h - px(dialog, config.DIALOG_BUTTON_FROM_BOTTOM))
             raise UIError(f"Nickname was not accepted (field shows {_get_text(edit)!r})")
-    _click(dialog, w / 2 - config.PROFILE_CONFIRM_FROM_CENTER, h - config.DIALOG_BUTTON_FROM_BOTTOM)
+    _click(dialog, w / 2 - px(dialog, config.PROFILE_CONFIRM_FROM_CENTER),
+           h - px(dialog, config.DIALOG_BUTTON_FROM_BOTTOM))
 
 
 # ---------------------------------------------------------------------------
 # Room menu: leave / link
 # ---------------------------------------------------------------------------
 
-def _open_room_menu(room_name: str) -> int:
+def _open_room_menu(room_name: str, background: bool = False) -> int:
+    """Open a chat room's ≡ menu; ``background`` clicks it without bringing the room to front."""
     room = controller.find_chat_window(room_name)
     if room is None:
         raise UIError(f"Chat window '{room_name}' not found (open it first)")
     w, _ = _size(room)
-    before = _kakao_windows()
-    _click(room, w - config.ROOM_MENU_ICON_OFFSET[0], config.ROOM_MENU_ICON_OFFSET[1])
-    menu = _wait_new_window(before, lambda h: win32gui.GetClassName(h) == "EVA_Menu", timeout=3)
+    x, y = w - px(room, config.ROOM_MENU_ICON_OFFSET[0]), px(room, config.ROOM_MENU_ICON_OFFSET[1])
+    menu = None
+    for attempt in range(config.BACKGROUND_CLICK_ATTEMPTS if background else 1):
+        if attempt:
+            time.sleep(config.BACKGROUND_CLICK_RETRY_SEC)
+        before = _kakao_windows()
+        if background:
+            _post_click(room, x, y)
+        else:
+            _click(room, x, y)
+        menu = _wait_new_window(before, lambda h: win32gui.GetClassName(h) == "EVA_Menu",
+                                timeout=1.5 if background else 3)
+        if menu:
+            break
     if not menu:
         raise UIError("Chat room menu did not open")
     time.sleep(0.3)
+    if 0 in _size(menu):
+        # Escape would reach the room window (the empty menu takes no focus) and close it
+        win32gui.PostMessage(menu, WM_CLOSE, 0, 0)
+        raise EmptyRoomMenu(f"The menu of '{room_name}' is empty: the room is not in the chat list "
+                            "(a join that never completed)")
     return menu
 
 
@@ -703,10 +891,13 @@ def _click_menu_item(menu: int, label: str, exclude: Optional[List[str]] = None)
 
 
 def get_room_link(room_name: str) -> Dict:
-    """Copy an open chat room's URL via its menu and return it."""
+    """Copy an open chat room's URL via its menu and return it (room stays in the background)."""
     _clear_clipboard()
-    menu = _open_room_menu(room_name)
-    _click_menu_item(menu, "채팅방 URL 복사")
+    menu = _open_room_menu(room_name, background=True)
+    w, h = _size(menu)
+    if not room_menu_select(menu, "채팅방 URL 복사"):
+        return {"success": False, "error": f"'채팅방 URL 복사' not found in the ≡ menu of '{room_name}' "
+                                           f"({w}x{h}; is this an open chat room?)"}
     url = ""
     for _ in range(10):
         url = _read_clipboard().strip()
@@ -718,16 +909,74 @@ def get_room_link(room_name: str) -> Dict:
     return {"success": True, "room_name": room_name, "url": url}
 
 
+def _leave_dialog_layout(dialog: int) -> Optional[Dict]:
+    w, h = (v / dpi_scale(dialog) for v in _size(dialog))
+    tol = config.LEAVE_DIALOG_SIZE_TOLERANCE
+    return next((spots for (lw, lh), spots in config.LEAVE_DIALOGS.items()
+                 if abs(w - lw) <= tol and abs(h - lh) <= tol), None)
+
+
+def _confirm_leave_by_layout(room: int, room_name: str, dialog: int, spots: Dict) -> Dict:
+    """Tick the owner's checkbox (if any) and press "나가기" at their fixed spots, with
+    posted clicks (nothing comes to the front)."""
+    _, h = _size(dialog)
+
+    def at(name):
+        x, from_bottom = spots[name]
+        return px(dialog, x), h - px(dialog, from_bottom)
+
+    owner = "ack" in spots
+    if owner:
+        x, y = at("ack")
+        r = px(dialog, 10)
+        box = tuple(round(v) for v in (x - r, y - r, x + r, y + r))
+        before = ocr.grab_window(dialog).crop(box)
+        for _ in range(config.BACKGROUND_CLICK_ATTEMPTS):
+            _post_click(dialog, x, y)
+            if ImageChops.difference(before.convert("L"),
+                                     ocr.grab_window(dialog).crop(box).convert("L")).getbbox():
+                break
+        else:
+            win32gui.PostMessage(dialog, WM_CLOSE, 0, 0)
+            raise UIError("The owner's '위 내용을 모두 확인하였습니다.' checkbox did not tick; left nothing")
+    gone = None
+    for _ in range(config.BACKGROUND_CLICK_ATTEMPTS):
+        _post_click(dialog, *at("leave"))
+        gone = _wait_for(lambda: None if _is_open(room) else True, timeout=3)
+        if gone:
+            break
+    if not gone:
+        if _is_open(dialog):
+            win32gui.PostMessage(dialog, WM_CLOSE, 0, 0)
+        return {"success": False, "error": f"Room window '{room_name}' is still open after leaving"}
+    msg = f"Left chat room '{room_name}'" + (" (owner left: the room was closed)" if owner else "")
+    return {"success": True, "was_member": True, "room_closed": owner, "message": msg}
+
+
 def leave_room(room_name: str) -> Dict:
     """Leave a chat room (open chat or regular) via its menu, confirming the dialog."""
     room = controller.find_chat_window(room_name)
-    menu = _open_room_menu(room_name)
+    try:
+        menu = _open_room_menu(room_name, background=True)
+    except EmptyRoomMenu as e:
+        # Nothing to leave; close the leftover window so it stops showing up as open
+        win32gui.PostMessage(room, WM_CLOSE, 0, 0)
+        closed = _wait_for(lambda: None if _is_open(room) else True, 3)
+        return {"success": True, "was_member": False, "window_closed": bool(closed),
+                "message": f"{e}; closed its window instead of leaving"}
     before = _kakao_windows()
-    _click_menu_item(menu, "채팅방 나가기", exclude=["신고"])
+    w, h = _size(menu)
+    # Never by position alone: in a member's open chat menu the row where the owner has
+    # "채팅방 나가기" is "신고하고 나가기"; the label template decides
+    if not room_menu_select(menu, "채팅방 나가기"):
+        raise UIError(f"'채팅방 나가기' not found in the ≡ menu of '{room_name}' ({w}x{h}); nothing pressed")
     dialog = _wait_new_window(before, lambda h: win32gui.GetClassName(h) != "EVA_Menu", timeout=4)
     if not dialog:
         raise UIError("Leave confirmation dialog did not appear")
     time.sleep(0.3)
+    known = _leave_dialog_layout(dialog)
+    if known:
+        return _confirm_leave_by_layout(room, room_name, dialog, known)
     lines = _ocr_window(dialog)
     w, h = _size(dialog)
     btn = ocr.find_line([ln for ln in lines if ln["y"] > h - 60], "나가기")
@@ -738,7 +987,7 @@ def leave_room(room_name: str) -> Dict:
     # the "위 내용을 모두 확인하였습니다." checkbox is ticked.
     ack = ocr.find_line(lines, "위 내용을 모두 확인하였습니다", threshold=0.7)
     if ack:
-        _click(dialog, ack["x"] - config.LEAVE_ACK_CHECK_OFFSET, ack["cy"])
+        _click(dialog, ack["x"] - px(dialog, config.LEAVE_ACK_CHECK_OFFSET), ack["cy"])
     _click(dialog, btn["cx"], btn["cy"])
     gone = _wait_for(lambda: True if not (room and win32gui.IsWindow(room)
                                           and win32gui.IsWindowVisible(room)) else None, timeout=5)
@@ -747,7 +996,7 @@ def leave_room(room_name: str) -> Dict:
             win32gui.PostMessage(dialog, WM_CLOSE, 0, 0)
         return {"success": False, "error": f"Room window '{room_name}' is still open after leaving"}
     msg = f"Left chat room '{room_name}'" + (" (owner left: the room was closed)" if ack else "")
-    return {"success": True, "room_closed": bool(ack), "message": msg}
+    return {"success": True, "was_member": True, "room_closed": bool(ack), "message": msg}
 
 
 # ---------------------------------------------------------------------------
@@ -781,6 +1030,82 @@ def _find_on_form(form: int, label: str, max_scrolls: int = 4,
     raise UIError(f"'{label}' not found on the create form")
 
 
+def _toggle_at(hwnd: int, x: float, y: float) -> bool:
+    """Posted click at (x, y) until the spot around it looks different (a chip or a
+    checkbox toggled). False if it never changed."""
+    r = px(hwnd, config.FORM_TOGGLE_RADIUS)
+    box = tuple(round(v) for v in (x - r, y - r, x + r, y + r))
+    before = ocr.grab_window(hwnd).crop(box).convert("L")
+    for _ in range(config.BACKGROUND_CLICK_ATTEMPTS):
+        _post_click(hwnd, x, y)
+        if ImageChops.difference(before, ocr.grab_window(hwnd).crop(box).convert("L")).getbbox():
+            return True
+    return False
+
+
+def _scroll_form(form: int, notches: int, from_top: bool = True):
+    """Posted wheel on the form body: to the top first (``from_top``), then ``notches`` down."""
+    body = _form_body(form)
+    bw, bh = _size(body)
+    if from_top:
+        _post_wheel(body, bw / 2, bh / 2, -10)
+    if notches:
+        _post_wheel(body, bw / 2, bh / 2, notches)
+
+
+def _press_on_form(form: int, view: str, notches: int, spot, label: str,
+                   exclude: Optional[List[str]] = None):
+    """Toggle ``label`` on the form: at its fixed ``spot`` when the scrolled view shows
+    template ``view``, else found with OCR (foreground click, the old way)."""
+    _scroll_form(form, notches)
+    if spot and templates.window_matches(form, view):
+        if _toggle_at(form, px(form, spot[0]), px(form, spot[1])):
+            return
+        raise UIError(f"'{label}' on the create form did not respond to clicks")
+    line = _find_on_form(form, label, exclude=exclude)
+    x = px(form, config.FORM_OPTION_CHECK_X) if label in config.FORM_OPTION_POS else line["cx"]
+    _click(form, x, line["cy"])
+
+
+def _press_confirm(form: int, exclude: Set[int]):
+    """Posted click on the form's "확인". Clicked again only while the form is still up
+    and no new window (the "created" dialog, an error) appeared, so a slow click is
+    never sent twice to a form that already submitted."""
+    w, h = _size(form)
+    x = w / 2 + px(form, config.FORM_CONFIRM_FROM_CENTER)
+    y = h - px(form, config.DIALOG_BUTTON_FROM_BOTTOM)
+    for _ in range(config.BACKGROUND_CLICK_ATTEMPTS):
+        _post_click(form, x, y)
+        if _wait_for(lambda: True if (not _is_open(form) or _kakao_windows() - exclude) else None,
+                     timeout=config.FORM_SUBMIT_WAIT_SEC):
+            return
+    raise UIError("'확인' on the create form did not respond to clicks")
+
+
+def _open_create_form(oc: int) -> int:
+    """Open "오픈채팅 만들기" from the open chat home: posted click on '+ 만들기' when its
+    template is in place (nothing comes to the front), else OCR + click."""
+    _post_wheel(oc, px(oc, 200), px(oc, 300), -10)  # home view scrolled to top so '+ 만들기' is visible
+    is_form = lambda h: win32gui.GetWindowText(h) == "오픈채팅 만들기"  # noqa: E731
+    if templates.window_matches(oc, "openchat_make"):
+        for _ in range(config.BACKGROUND_CLICK_ATTEMPTS):
+            before = _kakao_windows()
+            _post_click(oc, *(px(oc, v) for v in config.OPENCHAT_MAKE_POS))
+            form = _wait_new_window(before, is_form, timeout=2)
+            if form:
+                return form
+    lines = _ocr_window(oc)
+    make = ocr.find_line(lines, "만들기", threshold=0.75)
+    if not make:
+        raise UIError("'+ 만들기' button not found in the open chat window")
+    before = _kakao_windows()
+    _click(oc, make["cx"], make["cy"])
+    form = _wait_new_window(before, is_form, timeout=5)
+    if not form:
+        raise UIError("'오픈채팅 만들기' window did not open")
+    return form
+
+
 def _close_created_dialog(exclude: Set[int], timeout: float = 8) -> str:
     """Close the modal "오픈채팅방을 만들었습니다." shown after creating; return its URL.
 
@@ -809,16 +1134,7 @@ def create_openchat(name: str, description: str = "", topic: str = "자유수다
 
     oc = open_openchat_window()
     _go_home(oc)
-    _wheel(oc, 200, 300, -10)  # home view scrolled to top so '+ 만들기' is visible
-    lines = _ocr_window(oc)
-    make = ocr.find_line(lines, "만들기", threshold=0.75)
-    if not make:
-        raise UIError("'+ 만들기' button not found in the open chat window")
-    before = _kakao_windows()
-    _click(oc, make["cx"], make["cy"])
-    form = _wait_new_window(before, lambda h: win32gui.GetWindowText(h) == "오픈채팅 만들기", timeout=5)
-    if not form:
-        raise UIError("'오픈채팅 만들기' window did not open")
+    form = _open_create_form(oc)
     time.sleep(0.5)
 
     try:
@@ -833,27 +1149,18 @@ def create_openchat(name: str, description: str = "", topic: str = "자유수다
                 raise UIError("Description field not found on the create form")
             _paste_text(desc_edit, description)
 
-        chip = _find_on_form(form, topic)
-        _click(form, chip["cx"], chip["cy"])
+        _press_on_form(form, "form_topics", config.FORM_TOPIC_NOTCHES,
+                       config.FORM_TOPIC_POS.get(topic), topic)
+        for label, wanted in (("기본프로필만 참여 허용", kakao_profile_only), ("검색 허용", not searchable)):
+            if wanted:
+                _press_on_form(form, "form_join_settings", 10, config.FORM_OPTION_POS[label], label)
 
-        if kakao_profile_only:
-            opt = _find_on_form(form, "기본프로필만 참여 허용")
-            _click(form, config.FORM_OPTION_CHECK_X, opt["cy"])
-        if not searchable:
-            opt = _find_on_form(form, "검색 허용")
-            _click(form, config.FORM_OPTION_CHECK_X, opt["cy"])
-
-        w, h = _size(form)
         exclude = _kakao_windows()
-        _click(form, w / 2 + config.FORM_CONFIRM_FROM_CENTER, h - config.DIALOG_BUTTON_FROM_BOTTOM)
+        _press_confirm(form, exclude)
     except Exception:
-        # Leave nothing half-filled behind
-        if win32gui.IsWindow(form):
-            w, h = _size(form)
-            try:
-                _click(form, w - config.FORM_CANCEL_FROM_RIGHT, h - config.DIALOG_BUTTON_FROM_BOTTOM)
-            except Exception:
-                pass
+        # Leave nothing half-filled behind: WM_CLOSE on the form is "취소"
+        if _is_open(form):
+            win32gui.PostMessage(form, WM_CLOSE, 0, 0)
         raise
 
     url = _close_created_dialog(exclude)

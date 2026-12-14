@@ -9,6 +9,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 from kakao_mcp import controller, config
 
 
+@pytest.fixture(autouse=True)
+def _no_background_read(request):
+    """The tests below drive the foreground copy; the background read has its own tests."""
+    if request.node.get_closest_marker("background"):
+        yield
+        return
+    with patch("kakao_mcp.controller._read_background", return_value=""):
+        yield
+
+
 # ---------------------------------------------------------------------------
 # is_kakaotalk_running
 # ---------------------------------------------------------------------------
@@ -104,19 +114,46 @@ def test_list_chat_windows(mock_gui):
 PLACEHOLDER = "메시지 입력"
 
 
-def _send_patches(edit_texts, foreground=11111, activate_error=None):
-    """Patch every input/clipboard side effect of send_message_to_room."""
+def _sequence(values):
+    """side_effect returning ``values`` in turn, then the last one forever."""
+    it = iter(values)
+    last = [None]
+
+    def next_value(*_):
+        last[0] = next(it, last[0])
+        return last[0]
+    return next_value
+
+
+def _send_patches(edit_texts, foreground=11111, activate_error=None,
+                  room_reads=("[새봄] [오전 10:00] 안녕", "[새봄] [오전 10:00] 안녕\n[새봄] [오전 10:01] Hello")):
+    """Patch every input/clipboard side effect of send_message_to_room.
+
+    ``room_reads``: what successive background copies of the room return."""
     return [
         patch("kakao_mcp.controller.find_chat_window", return_value=11111),
         patch("kakao_mcp.controller.find_child_window_recursive", return_value=22222),
         patch("kakao_mcp.controller.activate_window", return_value=activate_error),
-        patch("kakao_mcp.controller._edit_text", side_effect=edit_texts),
+        patch("kakao_mcp.controller._edit_text", side_effect=_sequence(edit_texts)),
         patch("kakao_mcp.controller._send_ctrl_key_combo"),
         patch("kakao_mcp.controller._user32", **{"GetForegroundWindow.return_value": foreground}),
         patch("kakao_mcp.controller.win32clipboard"),
         patch("kakao_mcp.controller.win32gui", **{"GetWindowRect.return_value": (0, 0, 100, 100)}),
         patch("kakao_mcp.controller.time.sleep"),
+        patch("kakao_mcp.controller._read_background", side_effect=_sequence(room_reads)),
+        patch("kakao_mcp.controller._press_key"),
+        patch("kakao_mcp.controller.time.monotonic", side_effect=_counter()),
     ]
+
+
+def _counter():
+    """A clock that moves one second per call."""
+    t = [0.0]
+
+    def tick():
+        t[0] += 1.0
+        return t[0]
+    return tick
 
 
 def _run_send(patches):
@@ -130,7 +167,7 @@ def _run_send(patches):
 def test_send_message_success():
     # placeholder -> pasted -> back to placeholder after Enter
     result, mocks = _run_send(_send_patches([PLACEHOLDER, "Hello", PLACEHOLDER]))
-    assert result["success"] is True
+    assert result["success"] is True and result["verified"] is True
     assert "sent" in result["message"].lower()
     mocks[4].assert_called_once_with(0x56)  # Ctrl+V
 
@@ -148,8 +185,35 @@ def test_send_message_paste_not_landed():
 
 
 def test_send_message_not_cleared_after_enter():
-    result, _ = _run_send(_send_patches([PLACEHOLDER, "Hello"] + ["Hello"] * 10))
-    assert result["success"] is False and "not sent" in result["error"]
+    # still there after Enter, gone after the wipe
+    result, mocks = _run_send(_send_patches([PLACEHOLDER, "Hello"] + ["Hello"] * 11 + [PLACEHOLDER]))
+    assert result["success"] is False and result["error_code"] == "send_failed"
+    assert "was removed" in result["error"]
+    mocks[10].assert_called_once_with(0x2E)  # Delete after Ctrl+A
+
+
+def test_send_message_newline_instead_of_send():
+    # Enter added a newline: the box changed but nothing was sent
+    result, _ = _run_send(_send_patches([PLACEHOLDER, "Hello"] + ["Hello\r"] * 11 + [PLACEHOLDER]))
+    assert result["success"] is False and result["error_code"] == "send_failed"
+
+
+def test_send_message_box_emptied_but_not_in_room():
+    result, _ = _run_send(_send_patches([PLACEHOLDER, "Hello", PLACEHOLDER],
+                                        room_reads=["[새봄] [오전 10:00] 안녕"]))
+    assert result["success"] is False and result["error_code"] == "not_posted"
+
+
+def test_send_message_room_unreadable():
+    result, _ = _run_send(_send_patches([PLACEHOLDER, "Hello", PLACEHOLDER], room_reads=[""]))
+    assert result["success"] is True and result["verified"] is False and "warning" in result
+
+
+def test_send_message_counts_earlier_copies():
+    # The same text was already in the room: it has to show up once more
+    old = "[새봄] [오전 10:00] Hello"
+    result, _ = _run_send(_send_patches([PLACEHOLDER, "Hello", PLACEHOLDER], room_reads=[old]))
+    assert result["error_code"] == "not_posted"
 
 
 @patch("kakao_mcp.controller.find_chat_window")
@@ -248,7 +312,7 @@ def test_read_messages_unfocusable_list_is_error_without_typing(mock_find, mock_
 def test_read_messages_retries_after_closing_a_link_window(mock_find, mock_child, mock_ctrl, mock_clip,
                                                            mock_activate, mock_empty, mock_sleep,
                                                            mock_focus, mock_guard, _sweep):
-    mock_guard.return_value.check.side_effect = [["closed browser window 'x'"], []]
+    mock_guard.return_value.check.side_effect = [[], ["closed browser window 'x'"], []]  # background read first
     mock_clip.side_effect = ["https://example.com", "https://example.com",
                              "[A] [오전 10:00] Hello", "[A] [오전 10:00] Hello"]
     with patch.object(controller, "_user32") as u32:
@@ -316,15 +380,26 @@ class TestLinkGuard:
     def test_new_kakao_webview_is_closed(self):
         before = {1: (self.KAKAO, "카카오톡")}
         events, post, _, _ = self._guard(before, {**before, 7: (self.KAKAO, "")}, fg=7, webview={7})
-        assert "KakaoTalk window" in events[0]
+        assert "KakaoTalk web view" in events[0]
         post.assert_called_once_with(7, controller.win32con.WM_CLOSE, 0, 0)
 
-    def test_new_kakao_dialog_only_counts_when_strict(self):
+    def test_kakao_own_windows_are_left_alone_even_when_strict(self):
+        # KakaoTalkShadowWnd and untitled helpers appear when a room is first activated
         before = {1: (self.KAKAO, "카카오톡")}
-        after = {**before, 7: (self.KAKAO, "방 이름")}
-        assert self._guard(before, after, fg=7)[0] == []
-        events, post, _, _ = self._guard(before, after, fg=7, strict=True)
-        assert len(events) == 1
+        after = {**before, 7: (self.KAKAO, "KakaoTalkShadowWnd"), 8: (self.KAKAO, "")}
+        with patch.object(controller, "is_link_confirmation", return_value=False):
+            events, post, _, _ = self._guard(before, after, fg=1, strict=True)
+        assert events == [] and not post.called
+
+    def test_link_confirmation_is_declined_when_strict(self):
+        before = {1: (self.KAKAO, "카카오톡")}
+        after = {**before, 8: (self.KAKAO, "")}
+        with patch.object(controller, "is_link_confirmation", side_effect=lambda h: h == 8):
+            events, post, _, _ = self._guard(before, after, fg=8, strict=True)
+            assert len(events) == 1 and "link confirmation" in events[0]
+            post.assert_called_once_with(8, controller.win32con.WM_CLOSE, 0, 0)
+        with patch.object(controller, "is_link_confirmation", return_value=True):
+            assert self._guard(before, after, fg=8, strict=False)[0] == []  # only while reading
 
 
 @patch("kakao_mcp.controller._send_ctrl_key_combo")
@@ -583,3 +658,144 @@ def test_link_guard_skips_window_closed_during_check():
         gui.IsWindow.return_value = False
         guard = controller.LinkGuard("test", strict=False)
         assert guard.check() == []
+
+
+# ---------------------------------------------------------------------------
+# Background read (no focus, no foreground)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.background
+@patch("kakao_mcp.controller.close_link_dialogs", return_value=[])
+@patch("kakao_mcp.controller.LinkGuard")
+@patch("kakao_mcp.controller.activate_window")
+@patch("kakao_mcp.controller._read_background", return_value="[A] [오전 10:00] Hello")
+@patch("kakao_mcp.controller.find_child_window_recursive", return_value=33333)
+@patch("kakao_mcp.controller.find_chat_window", return_value=11111)
+def test_read_messages_in_background_never_activates(mock_find, mock_child, mock_bg, mock_activate,
+                                                     mock_guard, _sweep):
+    mock_guard.return_value.check.return_value = []
+    result = controller.read_chat_messages("Room")
+    assert result == {"success": True, "raw_text": "[A] [오전 10:00] Hello", "background": True}
+    mock_bg.assert_called_once_with(33333)
+    mock_activate.assert_not_called()
+
+
+@pytest.mark.background
+@patch("kakao_mcp.controller._restore_clipboard")
+@patch("kakao_mcp.controller._save_clipboard", return_value=[(13, "mine")])
+@patch("kakao_mcp.controller._background_copy")
+def test_background_read_copies_until_two_agree_and_restores(mock_copy, mock_save, mock_restore):
+    mock_copy.side_effect = ["[A] partial", "[A] full", "[A] full"]
+    assert controller._read_background(33333) == "[A] full"
+    assert mock_copy.call_count == 3
+    mock_restore.assert_called_once_with([(13, "mine")])
+
+
+@pytest.mark.background
+@patch("kakao_mcp.controller._restore_clipboard")
+@patch("kakao_mcp.controller._save_clipboard", return_value=[])
+@patch("kakao_mcp.controller._background_copy", return_value="")
+def test_background_read_gives_up_when_nothing_is_copied(mock_copy, mock_save, mock_restore):
+    assert controller._read_background(33333) == ""
+    mock_copy.assert_called_once()
+    mock_restore.assert_called_once_with([])
+
+
+class TestLinkConfirmation:
+    """Leftover link confirmations are told by shape + the "주의" template (no OCR)
+    and closed with WM_CLOSE."""
+    ROOM = 11
+
+    def _windows(self, wins, scale=1.0, room_title="방", heading=lambda h: True):
+        """wins: {hwnd: (title, cls, owner, (w, h))}"""
+        from kakao_mcp import screen, templates
+        gui = patch.object(controller, "win32gui").start()
+        patch.object(controller.time, "sleep").start()
+        patch.object(screen, "dpi_scale", return_value=scale).start()
+        self.tpl = patch.object(templates, "window_matches", side_effect=lambda h, name: heading(h)).start()
+        gui.GetWindowText.side_effect = lambda h: room_title if h == self.ROOM else wins[h][0]
+        gui.GetClassName.side_effect = lambda h: wins[h][1]
+        gui.GetWindow.side_effect = lambda h, _: wins[h][2]
+        gui.GetWindowRect.side_effect = lambda h: (10, 20, 10 + wins[h][3][0], 20 + wins[h][3][1])
+        gui.IsWindow.return_value = True
+        gui.IsWindowVisible.return_value = False
+        patch.object(controller, "_top_windows", return_value={h: (1, wins[h][0]) for h in wins}).start()
+        return gui
+
+    def teardown_method(self):
+        patch.stopall()
+
+    def test_matching_dialog_is_closed(self):
+        gui = self._windows({5: ("", "EVA_Window_Dblclk", self.ROOM, (262, 182))})
+        closed = controller.close_link_dialogs(self.ROOM)
+        assert len(closed) == 1 and "'방'" in closed[0]
+        gui.PostMessage.assert_called_once_with(5, controller.win32con.WM_CLOSE, 0, 0)
+        self.tpl.assert_called_once_with(5, config.LINK_DIALOG_TEMPLATE)
+
+    def test_leave_confirmation_of_the_same_size_is_left_alone(self):
+        """1:1 rooms' "채팅방을 나가시겠어요?" is 260x178 too, but has no "주의" heading."""
+        gui = self._windows({5: ("", "EVA_Window_Dblclk", self.ROOM, (260, 178))}, heading=lambda h: False)
+        assert controller.close_link_dialogs(self.ROOM) == []
+        assert not gui.PostMessage.called
+
+    def test_other_windows_are_left_alone(self):
+        gui = self._windows({
+            5: ("", "EVA_Window_Dblclk", 99, (262, 182)),        # another room's dialog
+            6: ("방", "EVA_Window_Dblclk", self.ROOM, (262, 182)),  # titled
+            7: ("", "EVA_Menu", self.ROOM, (262, 182)),           # the room menu
+            8: ("", "EVA_Window_Dblclk", self.ROOM, (260, 216)),  # group leave confirmation
+        })
+        assert controller.close_link_dialogs(self.ROOM) == []
+        assert not gui.PostMessage.called and not self.tpl.called  # shape fails first, no shot
+
+    def test_size_follows_display_scale(self):
+        self._windows({5: ("", "EVA_Window_Dblclk", self.ROOM, (393, 273))}, scale=1.5)
+        assert controller.is_link_confirmation(5, owner=self.ROOM)
+        self._windows({5: ("", "EVA_Window_Dblclk", self.ROOM, (393, 273))}, scale=1.0)
+        assert not controller.is_link_confirmation(5, owner=self.ROOM)
+
+
+# ---------------------------------------------------------------------------
+# search_and_open_room / bring_window_to_front
+# ---------------------------------------------------------------------------
+
+def _run_search(windows_after, room="Room A"):
+    """search_and_open_room with every UI step patched; ``windows_after`` are the
+    chat windows listed after Enter (one list before it: none)."""
+    import contextlib
+    lists = [[]] + [windows_after] * 20
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch("kakao_mcp.controller.win32gui", **{"FindWindow.return_value": 1}))
+        stack.enter_context(patch("kakao_mcp.controller.activate_window", return_value=None))
+        stack.enter_context(patch("kakao_mcp.controller._activate_search_and_get_edit", return_value=2))
+        stack.enter_context(patch("kakao_mcp.controller.win32api"))
+        stack.enter_context(patch("kakao_mcp.controller.time.sleep"))
+        stack.enter_context(patch("kakao_mcp.controller.time.monotonic", side_effect=_counter()))
+        stack.enter_context(patch("kakao_mcp.controller.list_chat_windows", side_effect=lists))
+        post = stack.enter_context(patch("kakao_mcp.controller._post_key"))
+        return controller.search_and_open_room(room), post
+
+
+def test_search_opens_exact_room():
+    result, post = _run_search([{"title": "Room A", "hwnd": 5}])
+    assert result["success"] is True and result["hwnd"] == 5
+    post.assert_called_once_with(2, config.VK_RETURN)  # Enter goes to the search box itself
+
+
+def test_search_other_window_is_not_success():
+    result, _ = _run_search([{"title": "Other room", "hwnd": 6}])
+    assert result["success"] is False and "Other room" in result["error"]
+
+
+def test_search_similar_title_is_not_success():
+    result, _ = _run_search([{"title": "Room A (old)", "hwnd": 7}])
+    assert result["success"] is False
+
+
+@pytest.mark.parametrize("foreground, alt_taps", [(10, 0), (99, 1)])
+def test_bring_to_front_alt_only_when_not_in_front(foreground, alt_taps):
+    with patch("kakao_mcp.controller._user32") as user32:
+        user32.GetForegroundWindow.return_value = foreground
+        controller.bring_window_to_front(10)
+        alt = [c for c in user32.keybd_event.call_args_list if c.args[0] == 0x12]
+        assert len(alt) == 2 * alt_taps

@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import hashlib
+import io
 import re
 import secrets
 import time
@@ -17,7 +18,8 @@ from mcp.server.auth.provider import AuthorizationParams, RegistrationError, Tok
 from mcp.server.fastmcp import FastMCP
 from mcp.shared.auth import InvalidRedirectUriError, OAuthClientInformationFull
 
-from kakao_mcp.auth import enable_auth
+from kakao_mcp.auth import enable_auth, oauth_capable
+from kakao_mcp.auth.cli import main as cli_main
 from kakao_mcp.auth.config import AuthConfig, hash_password, load_config, save_config, verify_password
 from kakao_mcp.auth.login import LoginEndpoint
 from kakao_mcp.auth.provider import KakaoClient, KakaoOAuthProvider, redirect_matches
@@ -372,3 +374,34 @@ class TestHttpFlow:
 
     def test_healthz_open(self, http):
         assert http.get("/healthz").text == "ok"
+
+
+class TestPlainHttpLan:
+    """``--public-url http://<vm>:8765``: bearer tokens only, no OAuth."""
+
+    URL = "http://kakao-vm:8765"
+
+    def test_cli_commands_serve_with_token_only(self, tmp_path, monkeypatch, capsys):
+        path = tmp_path / "auth.toml"
+        monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
+        cli_main(["--config", str(path), "auth", "init", "--public-url", self.URL, "--password-stdin"])
+        capsys.readouterr()
+        cli_main(["--config", str(path), "token", "create", "--name", "my-pc", "--scopes", "kakao.read,kakao.send"])
+        pat = capsys.readouterr().out.strip()
+
+        mcp = FastMCP("test")
+        enable_auth(mcp, load_config(path))
+        with TestClient(mcp.streamable_http_app(), base_url=self.URL) as client:
+            assert client.post("/mcp", json=INIT, headers=MCP_HEADERS).status_code == 401
+            auth = {**MCP_HEADERS, "Authorization": f"Bearer {pat}"}
+            assert client.post("/mcp", json=INIT, headers=auth).status_code == 200
+            assert client.post("/mcp", json=INIT, headers={**auth, "Host": "evil.example"}).status_code == 421
+            for route in ("/login", "/authorize", "/.well-known/oauth-authorization-server",
+                          "/.well-known/oauth-protected-resource/mcp"):
+                assert client.get(route).status_code == 404, route
+
+    def test_oauth_capable(self):
+        assert oauth_capable("https://kakao-mcp.example.com")
+        assert oauth_capable("http://localhost:8765")
+        assert oauth_capable("http://127.0.0.1:8765")
+        assert not oauth_capable("http://192.168.1.20:8765")
