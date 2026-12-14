@@ -119,6 +119,22 @@ MENTION_SEND_WAIT_SEC = 0.3  # Was 0.5 — after final Enter
 # Open chat (window-relative pixels, KakaoTalk PC 26.9 at 100% display scale; screen.px scales them)
 MAIN_CHAT_TAB_POS = (32, 118)  # left sidebar chat tab
 MAIN_OPENCHAT_ICON_OFFSET = (72, 57)  # open-chat icon: (from right edge, y)
+# Chat list (kakao_list_chats), lengths at 100% display scale
+CHATLIST_TEXT_LEFT = 60  # text starts right of the avatar column
+CHATLIST_ROW_SPAN = 36  # lines of one row start within this distance of its first line
+CHATLIST_NAME_BAND = 16  # the name/time line sits this close to the row's first line
+CHATLIST_ROW_MIN_HEIGHT = 56  # a row starting closer than this to the bottom edge is cut off
+CHATLIST_OCR_SCALE = 4.0
+CHATLIST_NAME_MAX_LUMA = 100  # names are near-black; the member count next to one is lighter
+CHATLIST_PILL_MIN_R = 235  # unread-count pill color (red/orange): R at least, G and B near
+CHATLIST_PILL_G = 122
+CHATLIST_PILL_B = 107
+CHATLIST_PILL_MIN_PIXELS = 60
+CHATLIST_PILL_REACH = 50  # the count pill lies within this distance below the row's first line
+CHATLIST_PILL_COPY_GAP = 10  # between the three copies of the digits read together
+CHATLIST_PILL_INSET = 3  # digits sit inside the pill; its rounded rim is skipped
+CHATLIST_PILL_OCR_SCALES = (4, 6)  # the digits are read at both enlargements
+CHATLIST_PILL_MIN_AGREE = 3  # of the 6 copies read, this many must give the same number
 OPENCHAT_BACK_POS = (28, 47)  # back arrow in search view
 OPENCHAT_THUMB_WIDTH = 110  # thumbnail column cropped off result rows before OCR
 OPENCHAT_TITLE_MAX_LUMA = 80  # title text is near-black, descriptions are gray

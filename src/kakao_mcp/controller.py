@@ -1206,41 +1206,69 @@ def search_and_open_room(room_name: str) -> Dict:
     win32api.SendMessage(edit_hwnd, WM_CLEAR, 0, 0)     # Delete selected
     time.sleep(config.EDIT_CLICK_WAIT_SEC)
 
-    # Type search text character by character using WM_CHAR
-    # This goes directly to the Edit control — no focus or clipboard needed
-    for ch in room_name:
-        win32api.SendMessage(edit_hwnd, config.WM_CHAR, ord(ch), 0)
-        time.sleep(config.SEARCH_CHAR_INTERVAL_SEC)
-    _log(f"Typed '{room_name}' into Edit via WM_CHAR")
-    time.sleep(config.SEARCH_RESULTS_WAIT_SEC)  # Wait for search results to populate
+    try:
+        # Type search text character by character using WM_CHAR
+        # This goes directly to the Edit control — no focus or clipboard needed
+        for ch in room_name:
+            win32api.SendMessage(edit_hwnd, config.WM_CHAR, ord(ch), 0)
+            time.sleep(config.SEARCH_CHAR_INTERVAL_SEC)
+        _log(f"Typed '{room_name}' into Edit via WM_CHAR")
+        time.sleep(config.SEARCH_RESULTS_WAIT_SEC)  # Wait for search results to populate
 
-    # Press Enter to open the first search result (already selected by default).
-    # Posted to the search box itself: keyboard focus isn't always in it after Ctrl+F
-    # (since the 2026-12-05 restart it stayed on an EVA_ChildWindow, where Enter does nothing).
-    _log("Pressing Enter to open first search result")
-    before = {w["hwnd"] for w in list_chat_windows()}
-    _post_key(edit_hwnd, config.VK_RETURN)
+        # Press Enter to open the first search result (already selected by default).
+        # Posted to the search box itself: keyboard focus isn't always in it after Ctrl+F
+        # (since the 2026-12-05 restart it stayed on an EVA_ChildWindow, where Enter does nothing).
+        _log("Pressing Enter to open first search result")
+        before = {w["hwnd"] for w in list_chat_windows()}
+        _post_key(edit_hwnd, config.VK_RETURN)
 
-    # Do NOT press Escape here — it would close the newly opened chat window
+        # Do NOT press Escape here — it would close the newly opened chat window
 
-    # Only the requested room counts: another window (already open, or a different
-    # search result) must never be taken for it
-    deadline = time.monotonic() + config.SEARCH_OPEN_TIMEOUT_SEC
-    while True:
-        time.sleep(config.SEARCH_OPEN_WAIT_SEC)
-        all_windows = list_chat_windows()
-        for w in all_windows:
-            if w["title"] == room_name:
-                return {"success": True, "message": f"Opened chat room '{room_name}'", "hwnd": w["hwnd"]}
-        if time.monotonic() >= deadline:
-            break
-    _log(f"Open windows after search: {[w['title'] for w in all_windows]}")
-    new = [w["title"] for w in all_windows if w["hwnd"] not in before]
-    return {
-        "success": False,
-        "error": f"Chat room '{room_name}' did not open after search"
-                 + (f" (opened instead: {new}; the exact room title may differ)" if new else ""),
-    }
+        # Only the requested room counts: another window (already open, or a different
+        # search result) must never be taken for it
+        deadline = time.monotonic() + config.SEARCH_OPEN_TIMEOUT_SEC
+        while True:
+            time.sleep(config.SEARCH_OPEN_WAIT_SEC)
+            all_windows = list_chat_windows()
+            for w in all_windows:
+                if w["title"] == room_name:
+                    return {"success": True, "message": f"Opened chat room '{room_name}'", "hwnd": w["hwnd"]}
+            if time.monotonic() >= deadline:
+                break
+        _log(f"Open windows after search: {[w['title'] for w in all_windows]}")
+        new = [w["title"] for w in all_windows if w["hwnd"] not in before]
+        return {
+            "success": False,
+            "error": f"Chat room '{room_name}' did not open after search"
+                     + (f" (opened instead: {new}; the exact room title may differ)" if new else ""),
+        }
+    finally:
+        _clear_own_search(edit_hwnd, room_name)
+
+
+def _edit_text(edit_hwnd: int) -> str:
+    """An Edit control's text, read from another process (WM_GETTEXT)."""
+    buf = ctypes.create_unicode_buffer(1024)
+    _user32.SendMessageW(edit_hwnd, 0x000D, len(buf), buf)
+    return buf.value
+
+
+def _clear_own_search(edit_hwnd: int, typed: str):
+    """Erase the search text this module typed, so the chat list goes back to the rooms
+    (a search left in the box hides them from anything reading the list).
+
+    Only text equal to ``typed`` is erased: one a person typed there is left alone.
+    Backspaces go through WM_CHAR like the typing did, so the list reacts to each change.
+    """
+    try:
+        if not typed or _edit_text(edit_hwnd) != typed:
+            return
+        win32api.SendMessage(edit_hwnd, 0x00B1, len(typed), len(typed))  # EM_SETSEL: caret at the end
+        for _ in typed:
+            win32api.SendMessage(edit_hwnd, config.WM_CHAR, 0x08, 0)
+            time.sleep(config.SEARCH_CHAR_INTERVAL_SEC)
+    except Exception as e:  # never turn a finished open into a failure
+        _log(f"Could not clear the search box: {e}")
 
 
 def _find_visible_search_list(main_hwnd: int) -> Optional[int]:
