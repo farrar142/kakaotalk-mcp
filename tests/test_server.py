@@ -13,7 +13,7 @@ DIRECT = "KAKAO_MCP_ENABLE_OPENCHAT_DIRECT"
 
 DEFAULT_TOOLS = {
     f"kakao_{name}" for name in (
-        "health_check", "list_open_rooms", "open_room", "send_message", "send_image", "read_messages",
+        "health_check", "list_open_rooms", "list_chats", "open_room", "send_message", "send_image", "read_messages",
         "extract_links", "send_mention", "download_images", "start_monitor", "stop_monitor",
         "get_monitor_events", "history_record", "history_stop", "history_status", "history_search",
         "read_board", "openchat_search", "openchat_join", "openchat_create", "leave_room", "get_room_link",

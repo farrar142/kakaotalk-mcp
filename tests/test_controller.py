@@ -799,3 +799,37 @@ def test_bring_to_front_alt_only_when_not_in_front(foreground, alt_taps):
         controller.bring_window_to_front(10)
         alt = [c for c in user32.keybd_event.call_args_list if c.args[0] == 0x12]
         assert len(alt) == 2 * alt_taps
+
+
+# ---------------------------------------------------------------------------
+# The search text left in the box after a room is opened
+# ---------------------------------------------------------------------------
+
+def _backspaces(win32api_mock):
+    return [c for c in win32api_mock.SendMessage.call_args_list if c.args[1:3] == (config.WM_CHAR, 0x08)]
+
+
+def test_own_search_text_is_erased_with_backspaces():
+    with patch("kakao_mcp.controller._edit_text", return_value="Room A"), \
+            patch("kakao_mcp.controller.win32api") as api, patch("kakao_mcp.controller.time.sleep"):
+        controller._clear_own_search(2, "Room A")
+    assert len(_backspaces(api)) == len("Room A")
+
+
+def test_search_text_a_person_typed_is_left_alone():
+    with patch("kakao_mcp.controller._edit_text", return_value="something else"), \
+            patch("kakao_mcp.controller.win32api") as api, patch("kakao_mcp.controller.time.sleep"):
+        controller._clear_own_search(2, "Room A")
+    assert not _backspaces(api)
+
+
+def test_search_clears_its_text_after_success_and_after_failure():
+    for windows in ([{"title": "Room A", "hwnd": 5}], [{"title": "Other", "hwnd": 6}]):
+        with patch("kakao_mcp.controller._clear_own_search") as clear:
+            _run_search(windows)
+        clear.assert_called_once_with(2, "Room A")
+
+
+def test_clearing_failure_does_not_fail_the_open():
+    with patch("kakao_mcp.controller._edit_text", side_effect=OSError("gone")):
+        controller._clear_own_search(2, "Room A")  # does not raise

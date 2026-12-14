@@ -92,6 +92,7 @@ claude mcp add kakao -- kakaotalk-mcp
 |------|------|
 | `kakao_health_check` | 카카오톡 PC 실행 상태 확인 |
 | `kakao_list_open_rooms` | 열려있는 채팅방 목록 조회 |
+| `kakao_list_chats` | 채팅 목록(첫 화면)의 방 이름·미리보기·시각·안 읽은 수 읽기 (읽기 전용, 창을 올리지 않음). 방 이름·미리보기는 `uncertain` 에 없어도 글자가 틀릴 수 있어 정확한 방 제목이나 원문으로 쓰지 말 것 — 안 읽은 수와 시각이 주된 값 |
 | `kakao_open_room` | 채팅방 검색 및 열기 |
 | `kakao_send_message` | 채팅방에 메시지 전송 |
 | `kakao_send_mention` | @멘션과 함께 메시지 전송 |

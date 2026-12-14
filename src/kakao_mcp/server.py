@@ -10,6 +10,7 @@ from kakao_mcp import controller
 from kakao_mcp import parser
 from kakao_mcp import config
 from kakao_mcp import openchat
+from kakao_mcp import chatlist
 from kakao_mcp import direct
 from kakao_mcp import board
 from kakao_mcp import history
@@ -70,6 +71,35 @@ def kakao_list_open_rooms() -> Dict:
         }
     except Exception as e:
         return {"error": f"Failed to list rooms: {e}"}
+
+
+@app.tool()
+@guard(READ)
+@ui_exclusive
+def kakao_list_chats(limit: int = 20, unread_only: bool = False) -> Dict:
+    """Read KakaoTalk's chat list (first screen): each row's room name, last-message
+    preview, time and unread count. Read-only: no room is opened, the window is not
+    brought to the front, and the mouse, keyboard and clipboard are not used.
+    Rooms not open as windows (e.g. a new 1:1 chat) show up here too.
+
+    The text is read by OCR. Room names and previews can have wrong characters even
+    when not listed in `uncertain`: do not use them as an exact room title or as the
+    original text. The unread count and the time are the main values. A field that could not be read clearly is null and named
+    in the row's `uncertain`; `unread` is 0 for no badge and null when unreadable.
+    Only the rows visible on the screen are read (`has_more`: more exist or a row is
+    cut off at the bottom). An error with `error_code` says why the list can't be read
+    (locked, minimized, hidden in the tray, on another tab, showing search results).
+
+    Args:
+        limit: Most rows to return.
+        unread_only: Only rows with an unread count (unreadable counts are kept).
+    """
+    try:
+        return chatlist.list_chats(limit=max(1, limit), unread_only=unread_only)
+    except chatlist.ChatListError as e:
+        return {"error": str(e), "error_code": e.code}
+    except Exception as e:
+        return {"error": f"Failed to read the chat list: {e}"}
 
 
 @app.tool()

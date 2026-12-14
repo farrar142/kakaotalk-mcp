@@ -12,12 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `auth init --public-url http://<주소>:8765` 로 설정하면 서버가 `Issuer URL must be HTTPS` 로 뜨지 않던 문제. `http://` 주소(localhost 제외)에서는 토큰(`token create`)만 검사하고 OAuth 엔드포인트와 로그인 화면은 열지 않는다
+- `kakao_open_room`이 방을 연 뒤에도 검색칸에 방 이름을 남겨 채팅 목록이 검색 결과로 가려지던 문제 — 자기가 넣은 검색어는 열고 난 뒤(실패해도) 지운다. 사람이 넣은 검색어는 두고 건드리지 않는다
 - `kakao_send_mention`이 한/영 상태가 영문이면 한글 이름을 자판 글자로 입력하던 문제(홍길동 → `ghdrlfehd`). 이름을 가상 키 대신 유니코드 문자(`SendInput` `KEYEVENTF_UNICODE`)로 입력한다 — IME 상태와 무관, 영문·숫자·이모지 섞인 이름도 됨
 - `kakao_send_mention`이 멘션이 안 걸려도 성공을 돌려주던 문제. 멘션 목록(방 소유의 제목 없는 252px 창, 줄 높이 52px)의 줄 수를 세어 정확히 1명일 때만 고르고, 0명이면 `mention_not_found`, 2명 이상이면 `ambiguous_mention`(+`candidates`, 목록은 최대 5줄까지 보여 '5'는 5명 이상), 고른 뒤 멘션으로 바뀌지 않으면 `mention_not_selected`로 실패. 실패하면 입력창을 비운다
 - 카톡이 다른 탭(재시작 직후의 친구 탭 등)에 있으면 방 검색이 채팅 목록을 못 찾아 방을 열지 못하던 문제 — 채팅 탭을 먼저 누른다
 - 입력창을 `WM_CLEAR`로 비우면 멘션 목록이 열린 채 남아 다음 입력·Enter를 가로채던 문제 — Ctrl+A, Delete 키 입력으로 비운다
 
 ### Added
+- `kakao_list_chats(limit, unread_only)` — 채팅 목록(첫 화면)의 방 이름·마지막 글 미리보기·시각·안 읽은 수를 읽는다(`kakao.read`). 창을 앞으로 올리지 않고(PrintWindow) 마우스·키보드·클립보드를 쓰지 않으며 방을 열지 않는다. 글자는 OCR로 읽고, 또렷이 못 읽은 칸은 null로 두고 `uncertain`에 적는다. 잠김·최소화·트레이·다른 탭·검색 결과 화면이면 `error_code`가 붙은 오류를 돌려준다. 한 화면만 읽고 더 있으면 `has_more`
 - `kakao_open_openchat_direct(room_name, nickname)` / `kakao_send_openchat_direct(room_name, nickname, text)` — 오픈채팅방 참여자 프로필에서 「1:1오픈채팅」을 눌러 열고(보내기까지). 프로필에 그 단추가 없으면 `error_code: "direct_not_allowed"`, 같은 닉네임의 다른 사람이 여럿이면 `ambiguous_nickname`(`candidates`)
 - 카톡 감시(watchdog): 대화 기록이 도는 동안 주기마다 CrashReporter.exe, 카톡 프로세스 없음·바뀜(pid·시작 시각), 응답 없음(`IsHungAppWindow`)을 확인한다. 문제가 보이면 크래시 보고 창을 닫고, 멈춘 카톡(크래시 보고보다 먼저 시작된 것, 또는 3분 넘게 응답 없음)을 끝내고, 아무도 다시 켜지 않으면 실행하고, 메인 창을 띄운 뒤 기록 중인 방을 하나씩 간격을 두고 다시 열어 창 제목으로 확인한다. 사건은 `kakao_history_status`의 `watchdog_events`(detected_at, reasons, actions, rooms_reopened/rooms_failed, finished_at, success)에 남는다. 복구가 실패하면 2분 뒤 다시 시도
 - 대화 기록 DB (SQLite, `history.db`): `kakao_history_record` / `kakao_history_stop` / `kakao_history_status` / `kakao_history_search`
